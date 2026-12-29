@@ -7,7 +7,9 @@ import argparse
 import signal
 import subprocess
 import sys
+import urllib.parse
 
+sys.dont_write_bytecode = not os.access(os.path.dirname(os.path.realpath(__file__)), os.W_OK)
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 
 import gi
@@ -49,8 +51,17 @@ from media_core.config import (
 from media_core.display_window import DisplayWindow
 from media_core.media import SUPPORTED_EXTENSIONS
 from media_core.overlay import SelectionOverlay
+from media_core.packs import (
+    PackError,
+    export_pack as export_latster_pack,
+    import_pack as import_latster_pack,
+    revert_last_pack as revert_latster_pack,
+)
 
 SCRIPT_PATH = os.path.realpath(__file__)
+SYSTEM_DESKTOP_FILE = "/usr/share/applications/latster-media-displayer.desktop"
+SYSTEM_BIN = "/usr/bin/latster-media-displayer"
+SYSTEM_ICON_NAME = "latster-media-displayer"
 PID_FILE = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "latster-media-displayer.pid")
 
 
@@ -127,7 +138,7 @@ class LatsterMediaDisplayerApp:
             live_rects=self._live_rects(),
         )
 
-    def _sync_windows(self):
+    def _sync_windows(self, force_reload=False):
         wanted_ids = {d["id"] for d in self.cfg.get("displays", [])}
         for did in list(self.windows.keys()):
             if did not in wanted_ids:
@@ -137,6 +148,8 @@ class LatsterMediaDisplayerApp:
             did = d["id"]
             if did not in self.windows:
                 self.windows[did] = DisplayWindow(self, d)
+            elif force_reload:
+                self.windows[did].update_from_config(d, reload_media_needed=True)
 
     def _find_display(self, disp_id):
         for idx, d in enumerate(self.cfg.get("displays", [])):
@@ -153,6 +166,43 @@ class LatsterMediaDisplayerApp:
         self.save_source = 0
         save_config(self.cfg)
         return False
+
+    def _flush_pending_save(self):
+        if self.save_source:
+            GLib.source_remove(self.save_source)
+            self.save_source = 0
+        save_config(self.cfg)
+
+    def reload_from_disk(self):
+        if self.save_source:
+            GLib.source_remove(self.save_source)
+            self.save_source = 0
+        self.cfg = load_config()
+        self._normalize_initial_displays()
+        self._sync_windows(force_reload=True)
+        self._sync_settings_ui()
+
+    def export_pack(self, out_path, pack_name, author=""):
+        self._flush_pending_save()
+        return export_latster_pack(self.cfg, out_path, pack_name, author=author)
+
+    def import_pack(self, pack_path):
+        self._flush_pending_save()
+        result = import_latster_pack(pack_path, current_cfg=self.cfg)
+        self.cfg = result["config"]
+        self._normalize_initial_displays()
+        self._sync_windows(force_reload=True)
+        self._sync_settings_ui()
+        return result
+
+    def revert_last_pack(self):
+        self._flush_pending_save()
+        restored = revert_latster_pack(current_cfg=self.cfg)
+        self.cfg = restored
+        self._normalize_initial_displays()
+        self._sync_windows(force_reload=True)
+        self._sync_settings_ui()
+        return restored
 
     def open_settings(self, disp_id=None):
         if self.settings_win is None:
@@ -267,7 +317,10 @@ class LatsterMediaDisplayerApp:
         self._sync_settings_ui()
 
     def set_autostart_enabled(self, enabled):
-        ok = set_autostart(bool(enabled), SCRIPT_PATH, icon_path=logo_path() or "")
+        use_system = SCRIPT_PATH.startswith("/opt/latster/") and os.path.isfile(SYSTEM_BIN)
+        target_exec = SYSTEM_BIN if use_system else SCRIPT_PATH
+        icon_val = SYSTEM_ICON_NAME if use_system else (logo_path() or "")
+        ok = set_autostart(bool(enabled), target_exec, icon_path=icon_val)
         self.cfg["autostart"] = bool(enabled) if ok else self.cfg.get("autostart", False)
         self.schedule_save()
         self._sync_settings_ui()
@@ -375,6 +428,8 @@ class LatsterMediaDisplayerApp:
 
 
 def _ensure_desktop_entry():
+    if os.path.isfile(SYSTEM_DESKTOP_FILE):
+        return
     data_home = os.environ.get("XDG_DATA_HOME") or os.path.join(os.path.expanduser("~"), ".local", "share")
     apps_dir = os.path.join(data_home, "applications")
     desktop_file = os.path.join(apps_dir, "latster-media-displayer.desktop")
@@ -472,11 +527,52 @@ def _add_unix_signal(signum, callback):
     GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signum, callback)
 
 
+def _resolve_cli_pack_path(raw_target):
+    if raw_target.startswith("file://"):
+        return urllib.parse.unquote(urllib.parse.urlparse(raw_target).path)
+    return raw_target
+
+
+def _looks_like_pack_arg(arg):
+    if not arg:
+        return False
+    low = arg.lower()
+    return low.endswith(".latster") or low.endswith(".zip") or low.startswith("file://")
+
+
 def main():
     parser = argparse.ArgumentParser(prog="latster-media-displayer")
-    parser.add_argument("command", nargs="?", choices=("new", "settings", "toggle", "quit"))
+    parser.add_argument("command", nargs="?")
+    parser.add_argument("target", nargs="?")
     parser.add_argument("--background", action="store_true")
     args = parser.parse_args()
+
+    valid_cmds = ("new", "settings", "toggle", "quit", "import")
+    bare_pack = False
+    if args.command is not None and args.command not in valid_cmds:
+        if _looks_like_pack_arg(args.command) and args.target is None:
+            args.target = args.command
+            args.command = "import"
+            bare_pack = True
+        else:
+            parser.error(f"invalid command: {args.command!r} (choose from {', '.join(valid_cmds)})")
+
+    if args.command == "import":
+        if not args.target:
+            parser.error("import requires a path to a .latster pack")
+        pack_file = _resolve_cli_pack_path(args.target)
+        try:
+            res = import_latster_pack(pack_file)
+        except PackError as exc:
+            print(f"latster-media-displayer: {exc}", file=sys.stderr)
+            return 1
+        pname = res["manifest"].get("pack_name", "pack")
+        print(f"Imported '{pname}' from {pack_file}")
+        if _signal_running(signal.SIGWINCH):
+            return 0
+        if not bare_pack:
+            return 0
+        args.command = "settings"
 
     if args.command == "quit":
         _signal_running(signal.SIGTERM)
@@ -508,11 +604,13 @@ def main():
             app.open_settings()
         elif sig == signal.SIGHUP:
             app.start_new_display_overlay()
+        elif sig == signal.SIGWINCH:
+            app.reload_from_disk()
         else:
             app.quit()
         return True
 
-    for sig in (signal.SIGUSR1, signal.SIGUSR2, signal.SIGHUP, signal.SIGTERM, signal.SIGINT):
+    for sig in (signal.SIGUSR1, signal.SIGUSR2, signal.SIGHUP, signal.SIGWINCH, signal.SIGTERM, signal.SIGINT):
         _add_unix_signal(sig, lambda *_args, s=sig: handle_sig(s))
 
     try:

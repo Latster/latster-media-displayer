@@ -34,6 +34,19 @@ def _config_dir():
     return os.path.join(base, APP_NAME)
 
 
+def data_dir():
+    base = os.environ.get("XDG_DATA_HOME") or os.path.join(os.path.expanduser("~"), ".local", "share")
+    return os.path.join(base, APP_NAME)
+
+
+def packs_dir():
+    return os.path.join(data_dir(), "packs")
+
+
+def backups_dir():
+    return os.path.join(_config_dir(), "backups")
+
+
 def config_path():
     return os.path.join(_config_dir(), "config.json")
 
@@ -57,12 +70,17 @@ def set_autostart(enabled, script_path, icon_path=""):
         except OSError:
             return False
     os.makedirs(os.path.dirname(path), exist_ok=True)
+    exec_line = (
+        f'Exec=python3 "{script_path}" --background'
+        if str(script_path).endswith(".py")
+        else f'Exec="{script_path}" --background'
+    )
     lines = [
         "[Desktop Entry]",
         "Type=Application",
         "Name=Latster Media Displayer",
         "Comment=Desktop media display widgets",
-        f'Exec=python3 "{script_path}" --background',
+        exec_line,
         f"Icon={icon_path}" if icon_path else "",
         "Terminal=false",
         "X-GNOME-Autostart-enabled=true",

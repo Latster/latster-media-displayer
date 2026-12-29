@@ -9,6 +9,7 @@ gi.require_version("Gdk", "3.0")
 from gi.repository import Gdk, GdkPixbuf, GLib, Gtk
 
 from media_core.config import FIT_MODES, RANGES
+from media_core.packs import PackError, has_backup, pack_slug
 
 FIT_OPTIONS = [
     ("cover", "Cover (fill display, crop excess)"),
@@ -404,6 +405,18 @@ class SettingsWindow(Gtk.Window):
         def_rate_box.pack_start(self.spin_def_secs, False, False, 0)
         def_rate_box.pack_start(Gtk.Label(label="sec"), False, False, 0)
 
+        pack_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        self.btn_export_pack = Gtk.Button(label="Export .latster Pack…")
+        self.btn_export_pack.get_style_context().add_class("suggested-action")
+        self.btn_export_pack.connect("clicked", self._on_export_pack)
+        self.btn_import_pack = Gtk.Button(label="Import .latster Pack…")
+        self.btn_import_pack.connect("clicked", self._on_import_pack)
+        self.btn_revert_pack = Gtk.Button(label="Revert Last Pack")
+        self.btn_revert_pack.connect("clicked", self._on_revert_pack)
+        pack_box.pack_start(self.btn_export_pack, False, False, 0)
+        pack_box.pack_start(self.btn_import_pack, False, False, 0)
+        pack_box.pack_start(self.btn_revert_pack, False, False, 0)
+
         return self._page([
             "Startup & Performance",
             ("Start on desktop startup", self.sw_autostart, "Automatically restore displays when you log in"),
@@ -412,6 +425,8 @@ class SettingsWindow(Gtk.Window):
             ("Default fit mode", self.combo_def_fit),
             ("Default corner radius (px)", self.spin_def_radius),
             ("Default folder rate", def_rate_box),
+            "Theme Packs",
+            ("Share or apply .latster packs", pack_box, "Export displays and media, or import a shared pack"),
             "Shortcut",
             ("Global shortcut", self._hotkey_row(), "Show / hide all displays"),
             (None, self.hotkey_note),
@@ -571,6 +586,138 @@ class SettingsWindow(Gtk.Window):
             self._syncing = False
         self.app.update_global({"default_interval_minutes": mins, "default_interval_seconds": secs})
 
+    def _show_message(self, title, body, msg_type=Gtk.MessageType.INFO):
+        dlg = Gtk.MessageDialog(
+            transient_for=self,
+            flags=Gtk.DialogFlags.MODAL,
+            message_type=msg_type,
+            buttons=Gtk.ButtonsType.OK,
+            text=title,
+        )
+        dlg.format_secondary_text(body)
+        dlg.run()
+        dlg.destroy()
+
+    def _on_export_pack(self, *_):
+        dlg = Gtk.Dialog(title="Export .latster Pack", transient_for=self, flags=Gtk.DialogFlags.MODAL)
+        dlg.add_buttons(
+            Gtk.STOCK_CANCEL, Gtk.ResponseType.CANCEL,
+            "Choose Save File…", Gtk.ResponseType.OK,
+        )
+        dlg.set_default_response(Gtk.ResponseType.OK)
+        box = dlg.get_content_area()
+        box.set_border_width(14)
+        box.set_spacing(10)
+
+        grid = Gtk.Grid(column_spacing=12, row_spacing=10)
+        lbl_name = Gtk.Label(label="Pack name", xalign=0)
+        entry_name = Gtk.Entry()
+        entry_name.set_text("Latster Media Pack")
+        entry_name.set_activates_default(True)
+
+        lbl_author = Gtk.Label(label="Author", xalign=0)
+        entry_author = Gtk.Entry()
+        entry_author.set_text(os.environ.get("USER", ""))
+        entry_author.set_activates_default(True)
+
+        grid.attach(lbl_name, 0, 0, 1, 1)
+        grid.attach(entry_name, 1, 0, 1, 1)
+        grid.attach(lbl_author, 0, 1, 1, 1)
+        grid.attach(entry_author, 1, 1, 1, 1)
+        box.add(grid)
+        dlg.show_all()
+
+        resp = dlg.run()
+        pack_name = entry_name.get_text().strip()
+        author = entry_author.get_text().strip()
+        dlg.destroy()
+        if resp != Gtk.ResponseType.OK:
+            return
+        if not pack_name:
+            self._show_message("Export failed", "Pack name cannot be empty.", Gtk.MessageType.ERROR)
+            return
+
+        chooser = Gtk.FileChooserDialog(
+            title="Save .latster Pack",
+            parent=self,
+            action=Gtk.FileChooserAction.SAVE,
+        )
+        chooser.add_buttons(
+            Gtk.STOCK_CANCEL, Gtk.ResponseType.CANCEL,
+            Gtk.STOCK_SAVE, Gtk.ResponseType.OK,
+        )
+        chooser.set_do_overwrite_confirmation(True)
+        chooser.set_current_name(f"{pack_slug(pack_name)}.latster")
+        flt = Gtk.FileFilter()
+        flt.set_name("Latster Theme Packs (*.latster)")
+        flt.add_pattern("*.latster")
+        chooser.add_filter(flt)
+
+        cresp = chooser.run()
+        save_path = chooser.get_filename() if cresp == Gtk.ResponseType.OK else None
+        chooser.destroy()
+        if not save_path:
+            return
+        if not save_path.lower().endswith(".latster"):
+            save_path += ".latster"
+
+        try:
+            written, warnings = self.app.export_pack(save_path, pack_name, author)
+        except PackError as exc:
+            self._show_message("Export failed", str(exc), Gtk.MessageType.ERROR)
+            return
+
+        msg = f"Saved pack to:\n{written}"
+        if warnings:
+            msg += "\n\nSkipped missing media:\n" + "\n".join(f"- {w}" for w in warnings)
+        self._show_message("Pack exported", msg)
+
+    def _on_import_pack(self, *_):
+        chooser = Gtk.FileChooserDialog(
+            title="Import .latster Pack",
+            parent=self,
+            action=Gtk.FileChooserAction.OPEN,
+        )
+        chooser.add_buttons(
+            Gtk.STOCK_CANCEL, Gtk.ResponseType.CANCEL,
+            Gtk.STOCK_OPEN, Gtk.ResponseType.OK,
+        )
+        pack_flt = Gtk.FileFilter()
+        pack_flt.set_name("Latster Theme Packs (*.latster, *.zip)")
+        pack_flt.add_pattern("*.latster")
+        pack_flt.add_pattern("*.zip")
+        chooser.add_filter(pack_flt)
+        all_flt = Gtk.FileFilter()
+        all_flt.set_name("All Files")
+        all_flt.add_pattern("*")
+        chooser.add_filter(all_flt)
+
+        resp = chooser.run()
+        chosen = chooser.get_filename() if resp == Gtk.ResponseType.OK else None
+        chooser.destroy()
+        if not chosen:
+            return
+
+        try:
+            res = self.app.import_pack(chosen)
+        except PackError as exc:
+            self._show_message("Import failed", str(exc), Gtk.MessageType.ERROR)
+            return
+
+        manifest = res["manifest"]
+        pname = manifest.get("pack_name", "Pack")
+        author = manifest.get("author", "")
+        by_txt = f" by {author}" if author else ""
+        self._show_message("Pack imported", f"Applied '{pname}'{by_txt}.")
+
+    def _on_revert_pack(self, *_):
+        try:
+            self.app.revert_last_pack()
+        except PackError as exc:
+            self._show_message("Revert failed", str(exc), Gtk.MessageType.ERROR)
+            return
+        self._show_message("Pack reverted", "Restored the previous display configuration.")
+
     def _on_autostart_toggled(self, sw, _p):
         if self._syncing:
             return
@@ -711,6 +858,7 @@ class SettingsWindow(Gtk.Window):
             self.spin_def_radius.set_value(self.app.cfg.get("default_corner_radius", 16))
             self.spin_def_mins.set_value(self.app.cfg.get("default_interval_minutes", 1))
             self.spin_def_secs.set_value(self.app.cfg.get("default_interval_seconds", 0))
+            self.btn_revert_pack.set_sensitive(has_backup())
             self.refresh_hotkey_ui()
         finally:
             self._syncing = False

@@ -1,0 +1,12 @@
+Package: latster-media-displayer
+Version: 0.1.0
+Section: utils
+Priority: optional
+Architecture: all
+Maintainer: Latster <https://github.com/Latster/latster-media-displayer>
+Homepage: https://github.com/Latster/latster-media-displayer
+Depends: python3, python3-gi, python3-gi-cairo, gir1.2-gtk-3.0, python3-pil, gir1.2-keybinder-3.0
+Recommends: x11-utils
+Description: Desktop media display widgets for Linux
+ Simple, lightweight desktop displays for images, GIFs, and folder slideshows.
+ Built as part of the Latster Desktop Series with .latster theme pack support.

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Latster Media Displayer
+Comment=Simple desktop displays for images, GIFs, and folder slideshows
+Exec=/usr/bin/latster-media-displayer %f
+Icon=latster-media-displayer
+Terminal=false
+Categories=Graphics;Utility;
+MimeType=application/x-latster;
+StartupNotify=true
+StartupWMClass=latster-media-displayer

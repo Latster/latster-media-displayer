@@ -1,0 +1,90 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Build Debian package
+        id: build
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          bash scripts/build_deb.sh "$VERSION"
+          DEB_FILE="latster-media-displayer_${VERSION}_all.deb"
+          echo "deb_file=$DEB_FILE" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Inspect .deb package
+        run: |
+          dpkg-deb --info "${{ steps.build.outputs.deb_file }}"
+          dpkg-deb --contents "${{ steps.build.outputs.deb_file }}"
+
+      - name: Install and smoke-test .deb
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y "./${{ steps.build.outputs.deb_file }}"
+          test -x /usr/bin/latster-media-displayer
+          test -f /usr/share/applications/latster-media-displayer.desktop
+          test -f /usr/share/icons/hicolor/256x256/apps/latster-media-displayer.png
+          test -f /usr/share/mime/packages/latster-media-displayer.xml
+
+          TMP_DIR="$(mktemp -d)"
+          chmod 0777 "$TMP_DIR"
+          python3 - <<PY
+          import json, os, zipfile
+          pack = os.path.join("$TMP_DIR", "ci.latster")
+          with zipfile.ZipFile(pack, "w") as zf:
+              zf.writestr("manifest.json", json.dumps({
+                  "format_version": 1,
+                  "pack_name": "CI Smoke",
+                  "author": "CI",
+                  "apps": ["media_displayer"],
+              }))
+              zf.writestr("media_displayer/config.json", json.dumps({
+                  "displays": [{
+                      "id": "ci1",
+                      "name": "CI Display",
+                      "x": 80,
+                      "y": 80,
+                      "width": 240,
+                      "height": 160,
+                      "source_type": "none",
+                      "source_path": "",
+                  }]
+              }))
+          PY
+
+          sudo -u nobody env \
+            HOME="$TMP_DIR/home" \
+            XDG_CONFIG_HOME="$TMP_DIR/cfg" \
+            XDG_DATA_HOME="$TMP_DIR/data" \
+            /usr/bin/latster-media-displayer --help
+
+          sudo -u nobody env \
+            HOME="$TMP_DIR/home" \
+            XDG_CONFIG_HOME="$TMP_DIR/cfg" \
+            XDG_DATA_HOME="$TMP_DIR/data" \
+            /usr/bin/latster-media-displayer import "$TMP_DIR/ci.latster"
+
+          test -f "$TMP_DIR/cfg/latster-media-displayer/config.json"
+          test -d "$TMP_DIR/data/latster-media-displayer/packs/ci-smoke"
+          python3 -m unittest discover -s tests -v
+          rm -rf "$TMP_DIR"
+
+      - name: Upload .deb to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: ${{ steps.build.outputs.deb_file }}
+          generate_release_notes: true

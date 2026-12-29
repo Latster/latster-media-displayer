@@ -81,7 +81,7 @@ jobs:
           test -f "$TMP_DIR/cfg/latster-media-displayer/config.json"
           test -d "$TMP_DIR/data/latster-media-displayer/packs/ci-smoke"
           python3 -m unittest discover -s tests -v
-          rm -rf "$TMP_DIR"
+          sudo rm -rf "$TMP_DIR"
 
       - name: Upload .deb to GitHub Release
         uses: softprops/action-gh-release@v2

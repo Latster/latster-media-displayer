@@ -49,13 +49,13 @@ install_deps() {
 
   if command -v apt-get >/dev/null 2>&1; then
     $sudo apt-get update
-    $sudo apt-get install -y python3-gi python3-gi-cairo gir1.2-gtk-3.0 python3-pil gir1.2-keybinder-3.0
+    $sudo apt-get install -y python3-pyside6.qtcore python3-pyside6.qtgui python3-pyside6.qtwidgets python3-pyside6.qtsvg python3-pil x11-utils
   elif command -v dnf >/dev/null 2>&1; then
-    $sudo dnf install -y python3-gobject python3-cairo gtk3 python3-pillow keybinder3
+    $sudo dnf install -y python3-pyside6 python3-pillow xprop xwininfo
   elif command -v pacman >/dev/null 2>&1; then
-    $sudo pacman -S --needed --noconfirm python-gobject python-cairo gtk3 python-pillow libkeybinder3
+    $sudo pacman -S --needed --noconfirm pyside6 python-pillow xorg-xprop xorg-xwininfo
   else
-    warn "Unsupported package manager. Install PyGObject (python3-gi), GTK 3, Pillow, and keybinder3 (optional)."
+    warn "Unsupported package manager. Install PySide6, Pillow, and x11-utils (xprop/xwininfo)."
   fi
 }
 
@@ -114,10 +114,10 @@ if [ "$DO_DEPS" -eq 1 ]; then
 fi
 
 say "Checking"
-if python3 -c 'import gi; gi.require_version("Gtk", "3.0"); from gi.repository import Gtk' 2>/dev/null; then
-  ok "GTK 3 + PyGObject"
+if python3 -c 'from PySide6 import QtCore, QtGui, QtWidgets, QtSvg; import PIL' 2>/dev/null; then
+  ok "PySide6 + Pillow"
 else
-  warn "PyGObject / GTK 3 not importable."
+  warn "PySide6 or Pillow not importable."
 fi
 
 if [ "$DO_SHORTCUT" -eq 1 ]; then

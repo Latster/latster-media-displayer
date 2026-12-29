@@ -1,10 +1,12 @@
 import os
 import re
 import signal
+import socket
 import subprocess
+import sys
 import webbrowser
 
-from .paths import APP_NAME, IS_LINUX
+from .paths import APP_NAME, IS_LINUX, IS_WINDOWS
 
 SYSTEM_DESKTOP_FILE = f"/usr/share/applications/{APP_NAME}.desktop"
 SYSTEM_BIN = f"/usr/bin/{APP_NAME}"
@@ -13,59 +15,121 @@ SYSTEM_ICON_NAME = APP_NAME
 DESKTOP_WIDGET_CLASSES = {"latster-music-widget", "conky"}
 OWN_WIDGET_CLASSES = {"latster-media-displayer", "latster media displayer"}
 
+_HOTKEY_MOD_MAP = {
+    "ctrl": 0x0002,
+    "control": 0x0002,
+    "alt": 0x0001,
+    "shift": 0x0004,
+    "super": 0x0008,
+    "meta": 0x0008,
+    "win": 0x0008,
+}
+
 
 def configure_display_backend():
-    if IS_LINUX:
-        os.environ["GDK_BACKEND"] = "x11"
+    if IS_LINUX and not os.environ.get("QT_QPA_PLATFORM"):
+        os.environ["QT_QPA_PLATFORM"] = "xcb"
 
 
 def is_wayland():
     return IS_LINUX and os.environ.get("XDG_SESSION_TYPE", "").lower() == "wayland"
 
 
-def apply_desktop_widget_hints(window, is_overlay=False, wm_name=APP_NAME, wm_class="Latster Media Displayer"):
-    window.set_decorated(False)
-    window.set_skip_taskbar_hint(True)
-    window.set_skip_pager_hint(True)
-    if IS_LINUX:
-        if hasattr(window, "stick"):
-            window.stick()
-        if not is_overlay and hasattr(window, "set_wmclass"):
-            window.set_wmclass(wm_name, wm_class)
+def _win32_pin_desktop(hwnd, is_overlay):
+    if not IS_WINDOWS or not hwnd:
+        return
+    try:
+        import ctypes
+        user32 = ctypes.windll.user32
+        gwl_exstyle = -20
+        ws_ex_toolwindow = 0x00000080
+        ws_ex_noactivate = 0x08000000
+        style = user32.GetWindowLongW(hwnd, gwl_exstyle)
+        if is_overlay:
+            user32.SetWindowLongW(hwnd, gwl_exstyle, style | ws_ex_toolwindow)
+            user32.SetWindowPos(hwnd, -1, 0, 0, 0, 0, 0x0001 | 0x0002)
+        else:
+            user32.SetWindowLongW(hwnd, gwl_exstyle, style | ws_ex_toolwindow | ws_ex_noactivate)
+            user32.SetWindowPos(hwnd, 1, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010)
+    except Exception:
+        pass
+
+
+def apply_desktop_widget_hints(widget, is_overlay=False, wm_name=APP_NAME, wm_class="Latster Media Displayer"):
+    from PySide6.QtCore import Qt
+
+    flags = Qt.WindowType.FramelessWindowHint | Qt.WindowType.Tool
     if is_overlay:
-        window.set_keep_above(True)
+        flags |= Qt.WindowType.WindowStaysOnTopHint
     else:
-        window.set_keep_below(True)
+        flags |= Qt.WindowType.WindowStaysOnBottomHint
+        flags |= Qt.WindowType.WindowDoesNotAcceptFocus
+        widget.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+
+    widget.setWindowFlags(flags)
+    widget.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+    if IS_WINDOWS:
+        hwnd = window_native_id(widget)
+        if hwnd:
+            _win32_pin_desktop(hwnd, is_overlay)
 
 
-def apply_below_layer(window):
-    window.set_keep_below(True)
+def apply_below_layer(widget):
+    from PySide6.QtCore import Qt
+
+    flags = widget.windowFlags()
+    if not (flags & Qt.WindowType.WindowStaysOnBottomHint):
+        widget.setWindowFlags((flags & ~Qt.WindowType.WindowStaysOnTopHint) | Qt.WindowType.WindowStaysOnBottomHint)
+    if IS_WINDOWS:
+        hwnd = window_native_id(widget)
+        if hwnd:
+            _win32_pin_desktop(hwnd, is_overlay=False)
+    elif IS_LINUX and os.environ.get("QT_QPA_PLATFORM") != "offscreen":
+        xid = window_native_id(widget)
+        if xid:
+            try:
+                subprocess.run(
+                    [
+                        "xprop", "-id", str(int(xid)),
+                        "-f", "_NET_WM_STATE", "32a",
+                        "-set", "_NET_WM_STATE",
+                        "_NET_WM_STATE_BELOW,_NET_WM_STATE_STICKY,_NET_WM_STATE_SKIP_TASKBAR,_NET_WM_STATE_SKIP_PAGER",
+                    ],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=0.3,
+                )
+            except (OSError, subprocess.SubprocessError):
+                pass
 
 
 def window_native_id(widget):
-    win = widget.get_window() if widget is not None else None
-    if win is not None and hasattr(win, "get_xid"):
-        try:
-            return win.get_xid()
-        except Exception:
-            return None
+    if widget is None:
+        return None
+    try:
+        wid = widget.internalWinId()
+        if wid:
+            return int(wid)
+    except Exception:
+        pass
     return None
 
 
 def _query_x11_props(xid):
     try:
         res = subprocess.run(
-            ["xprop", "-id", str(int(xid)), "WM_CLASS", "_NET_WM_STATE", "WM_STATE"],
+            ["xprop", "-id", str(int(xid)), "WM_CLASS", "_NET_WM_STATE", "WM_STATE", "_NET_WM_WINDOW_TYPE"],
             capture_output=True,
             text=True,
             timeout=0.4,
         )
         if res.returncode != 0:
-            return set(), set(), ""
+            return set(), set(), "", set()
     except (OSError, subprocess.SubprocessError):
-        return set(), set(), ""
+        return set(), set(), "", set()
     classes = set()
     states = set()
+    wtypes = set()
     wm_state = ""
     for line in res.stdout.splitlines():
         if line.startswith("WM_CLASS"):
@@ -73,58 +137,87 @@ def _query_x11_props(xid):
         elif line.startswith("_NET_WM_STATE"):
             rhs = line.split("=", 1)[1] if "=" in line else ""
             states.update(tok.strip() for tok in rhs.split(",") if tok.strip())
+        elif line.startswith("_NET_WM_WINDOW_TYPE"):
+            rhs = line.split("=", 1)[1] if "=" in line else ""
+            wtypes.update(tok.strip() for tok in rhs.split(",") if tok.strip())
         elif "window state:" in line:
             wm_state = line.split(":", 1)[1].strip().lower()
-    return classes, states, wm_state
+    return classes, states, wm_state, wtypes
+
+
+def _query_x11_geometry(xid):
+    try:
+        res = subprocess.run(
+            ["xwininfo", "-id", str(int(xid))],
+            capture_output=True,
+            text=True,
+            timeout=0.4,
+        )
+        if res.returncode != 0:
+            return None
+    except (OSError, subprocess.SubprocessError):
+        return None
+    vals = {}
+    for line in res.stdout.splitlines():
+        s = line.strip()
+        if s.startswith("Absolute upper-left X:"):
+            vals["x"] = int(s.split(":", 1)[1].strip())
+        elif s.startswith("Absolute upper-left Y:"):
+            vals["y"] = int(s.split(":", 1)[1].strip())
+        elif s.startswith("Width:"):
+            vals["w"] = int(s.split(":", 1)[1].strip())
+        elif s.startswith("Height:"):
+            vals["h"] = int(s.split(":", 1)[1].strip())
+    if len(vals) == 4:
+        return vals["x"], vals["y"], vals["w"], vals["h"]
+    return None
+
+
+def _list_x11_client_xids():
+    try:
+        res = subprocess.run(
+            ["xprop", "-root", "_NET_CLIENT_LIST"],
+            capture_output=True,
+            text=True,
+            timeout=0.4,
+        )
+        if res.returncode != 0:
+            return []
+        return [int(tok, 16) for tok in re.findall(r"0x[0-9a-fA-F]+", res.stdout)]
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return []
 
 
 def detect_external_desktop_widgets(own_xids=None, rect_cls=None, is_fullscreen_fn=None):
-    if not IS_LINUX:
+    if not IS_LINUX or os.environ.get("QT_QPA_PLATFORM") == "offscreen":
         return []
-    import gi
-    gi.require_version("Gdk", "3.0")
-    from gi.repository import Gdk
-
     own = set(own_xids or ())
-    screen = Gdk.Screen.get_default()
-    if screen is None:
-        return []
     obstacles = []
-    try:
-        stack = screen.get_window_stack()
-    except Exception:
-        stack = []
-    for win in stack:
-        try:
-            xid = win.get_xid()
-        except Exception:
-            continue
+    for xid in _list_x11_client_xids():
         if xid in own:
             continue
-        try:
-            hint = win.get_type_hint()
-            if hint == Gdk.WindowTypeHint.DOCK:
-                continue
-            classes, states, wm_state = _query_x11_props(xid)
-            if classes & OWN_WIDGET_CLASSES:
-                continue
-            if wm_state in ("iconic", "withdrawn") or "_NET_WM_STATE_HIDDEN" in states:
-                continue
-            is_below = "_NET_WM_STATE_BELOW" in states
-            is_desktop_widget = is_below or bool(classes & DESKTOP_WIDGET_CLASSES)
-            if hint == Gdk.WindowTypeHint.DESKTOP:
-                is_desktop_widget = True
-            if not is_desktop_widget:
-                continue
-            ext = win.get_frame_extents()
-            r = rect_cls(ext.x, ext.y, ext.width, ext.height) if rect_cls else (ext.x, ext.y, ext.width, ext.height)
-            if ext.width < 16 or ext.height < 16:
-                continue
-            if is_fullscreen_fn is not None and is_fullscreen_fn(r):
-                continue
-            obstacles.append(r)
-        except Exception:
+        classes, states, wm_state, wtypes = _query_x11_props(xid)
+        if "_NET_WM_WINDOW_TYPE_DOCK" in wtypes:
             continue
+        if classes & OWN_WIDGET_CLASSES:
+            continue
+        if wm_state in ("iconic", "withdrawn") or "_NET_WM_STATE_HIDDEN" in states:
+            continue
+        is_below = "_NET_WM_STATE_BELOW" in states
+        is_desktop_type = "_NET_WM_WINDOW_TYPE_DESKTOP" in wtypes
+        is_desktop_widget = is_below or is_desktop_type or bool(classes & DESKTOP_WIDGET_CLASSES)
+        if not is_desktop_widget:
+            continue
+        geom = _query_x11_geometry(xid)
+        if geom is None:
+            continue
+        x, y, w, h = geom
+        if w < 16 or h < 16:
+            continue
+        r = rect_cls(x, y, w, h) if rect_cls else (x, y, w, h)
+        if is_fullscreen_fn is not None and is_fullscreen_fn(r):
+            continue
+        obstacles.append(r)
     return obstacles
 
 
@@ -179,25 +272,19 @@ def ensure_desktop_entry(script_path, icon_file=""):
 
 def open_url(window, url):
     try:
-        import gi
-        gi.require_version("Gtk", "3.0")
-        gi.require_version("Gdk", "3.0")
-        from gi.repository import Gdk, Gtk
-        Gtk.show_uri_on_window(window, url, Gdk.CURRENT_TIME)
+        from PySide6.QtCore import QUrl
+        from PySide6.QtGui import QDesktopServices
+        if QDesktopServices.openUrl(QUrl(url)):
+            return
     except Exception:
-        webbrowser.open(url)
+        pass
+    webbrowser.open(url)
 
 
 def install_signal_handlers(on_command):
-    if IS_LINUX:
-        from gi.repository import GLib
-        try:
-            import gi
-            gi.require_version("GLibUnix", "2.0")
-            from gi.repository import GLibUnix
-        except Exception:
-            GLibUnix = None
+    from PySide6.QtCore import QSocketNotifier
 
+    if IS_LINUX:
         sig_to_cmd = {
             signal.SIGUSR1: "toggle",
             signal.SIGUSR2: "settings",
@@ -206,68 +293,149 @@ def install_signal_handlers(on_command):
             signal.SIGTERM: "quit",
             signal.SIGINT: "quit",
         }
-        for sig, cmd in sig_to_cmd.items():
-            if GLibUnix is not None:
-                try:
-                    GLibUnix.signal_add(GLib.PRIORITY_DEFAULT, sig, lambda *_a, c=cmd: on_command(c) or True, None)
-                    continue
-                except TypeError:
-                    try:
-                        GLibUnix.signal_add(GLib.PRIORITY_DEFAULT, sig, lambda *_a, c=cmd: on_command(c) or True)
-                        continue
-                    except TypeError:
-                        pass
-            GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, sig, lambda c=cmd: on_command(c) or True)
-        return
+    else:
+        sig_to_cmd = {}
+        for name in ("SIGINT", "SIGTERM"):
+            sig = getattr(signal, name, None)
+            if sig is not None:
+                sig_to_cmd[sig] = "quit"
 
-    for sig_name in ("SIGINT", "SIGTERM"):
-        sig = getattr(signal, sig_name, None)
-        if sig is not None:
+    if not sig_to_cmd:
+        return None
+
+    if os.name == "posix":
+        rsock, wsock = socket.socketpair()
+        rsock.setblocking(False)
+        wsock.setblocking(False)
+        signal.set_wakeup_fd(wsock.fileno(), warn_on_full_buffer=False)
+        for sig in sig_to_cmd:
+            signal.signal(sig, lambda *_args: None)
+
+        notifier = QSocketNotifier(rsock.fileno(), QSocketNotifier.Type.Read)
+
+        def on_readable(_fd):
             try:
-                signal.signal(sig, lambda *_args: on_command("quit"))
-            except (OSError, ValueError):
-                pass
+                data = rsock.recv(64)
+            except OSError:
+                return
+            for b in data:
+                cmd = sig_to_cmd.get(b)
+                if cmd:
+                    on_command(cmd)
+
+        notifier.activated.connect(on_readable)
+        notifier._keepalive = (rsock, wsock)
+        return notifier
+
+    for sig, cmd in sig_to_cmd.items():
+        try:
+            signal.signal(sig, lambda *_args, c=cmd: on_command(c))
+        except (OSError, ValueError):
+            pass
+    return None
+
+
+def _parse_windows_hotkey(accel):
+    txt = str(accel or "").strip()
+    if not txt:
+        return 0, 0
+    mods = 0
+    key_part = ""
+    cleaned = txt.replace("<", "").replace(">", "+")
+    tokens = [t.strip() for t in cleaned.split("+") if t.strip()]
+    for tok in tokens:
+        low = tok.lower()
+        if low in _HOTKEY_MOD_MAP:
+            mods |= _HOTKEY_MOD_MAP[low]
+        else:
+            key_part = tok
+    if not key_part:
+        return 0, 0
+    vk = 0
+    upper = key_part.upper()
+    if len(upper) == 1 and ("A" <= upper <= "Z" or "0" <= upper <= "9"):
+        vk = ord(upper)
+    elif upper.startswith("F") and upper[1:].isdigit():
+        num = int(upper[1:])
+        if 1 <= num <= 24:
+            vk = 0x70 + num - 1
+    elif upper == "SPACE":
+        vk = 0x20
+    if not vk:
+        return 0, 0
+    return mods, vk
 
 
 class HotkeyManager:
     def __init__(self):
         self.bound_hotkey = None
         self.status = "off"
-        self._keybinder = None
-        if IS_LINUX:
-            try:
-                import gi
-                gi.require_version("Keybinder", "3.0")
-                from gi.repository import Keybinder
-                Keybinder.init()
-                self._keybinder = Keybinder
-            except Exception:
-                self._keybinder = None
+        self._win_filter = None
+        self._hotkey_id = 1
 
     def suspend(self):
-        if self.bound_hotkey and self._keybinder is not None:
+        if IS_WINDOWS and self.bound_hotkey:
             try:
-                self._keybinder.unbind(self.bound_hotkey)
+                import ctypes
+                ctypes.windll.user32.UnregisterHotKey(None, self._hotkey_id)
             except Exception:
                 pass
+            if self._win_filter is not None:
+                try:
+                    from PySide6.QtCore import QCoreApplication
+                    app = QCoreApplication.instance()
+                    if app is not None:
+                        app.removeNativeEventFilter(self._win_filter)
+                except Exception:
+                    pass
+                self._win_filter = None
         self.bound_hotkey = None
 
     def apply(self, key, callback):
         self.suspend()
-        if not IS_LINUX:
-            self.status = "unsupported"
-            return self.status
         if not key:
             self.status = "off"
             return self.status
-        if self._keybinder is None:
-            self.status = "missing"
+        if IS_WINDOWS:
+            return self._apply_windows(key, callback)
+        self.status = "unsupported"
+        return self.status
+
+    def _apply_windows(self, key, callback):
+        mods, vk = _parse_windows_hotkey(key)
+        if not vk:
+            self.status = "failed"
             return self.status
         try:
-            ok = bool(self._keybinder.bind(key, lambda *_: callback()))
-        except Exception:
-            ok = False
-        if ok:
+            import ctypes
+            from ctypes import wintypes
+            from PySide6.QtCore import QAbstractNativeEventFilter, QCoreApplication
+
+            app = QCoreApplication.instance()
+            if app is None:
+                self.status = "failed"
+                return self.status
+
+            if not ctypes.windll.user32.RegisterHotKey(None, self._hotkey_id, mods | 0x4000, vk):
+                self.status = "failed"
+                return self.status
+
+            hotkey_id = self._hotkey_id
+
+            class _WinHotkeyFilter(QAbstractNativeEventFilter):
+                def nativeEventFilter(self, event_type, message):
+                    if event_type == b"windows_generic_MSG" or event_type == "windows_generic_MSG":
+                        msg = wintypes.MSG.from_address(int(message))
+                        if msg.message == 0x0312 and msg.wParam == hotkey_id:
+                            callback()
+                            return True, 0
+                    return False, 0
+
+            self._win_filter = _WinHotkeyFilter()
+            app.installNativeEventFilter(self._win_filter)
             self.bound_hotkey = key
-        self.status = "ok" if ok else "failed"
-        return self.status
+            self.status = "ok"
+            return self.status
+        except Exception:
+            self.status = "failed"
+            return self.status

@@ -1,12 +1,13 @@
-import math
-import os
-
-import cairo
-import gi
-
-gi.require_version("Gtk", "3.0")
-gi.require_version("Gdk", "3.0")
-from gi.repository import Gdk, GLib, Gtk
+from PySide6.QtCore import QEvent, QPoint, QRectF, QTimer, Qt
+from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPainterPath, QPen
+from PySide6.QtWidgets import (
+    QHBoxLayout,
+    QLabel,
+    QMenu,
+    QPushButton,
+    QVBoxLayout,
+    QWidget,
+)
 
 from platform_api.desktop import apply_below_layer, apply_desktop_widget_hints, window_native_id
 
@@ -20,150 +21,121 @@ from .bounds import (
 from .config import total_interval_seconds
 from .media import list_folder_images, load_media
 
-
-def rounded_rect_path(cr, x, y, w, h, r):
-    r = max(0.0, min(float(r), w / 2.0, h / 2.0))
-    cr.new_sub_path()
-    cr.arc(x + w - r, y + r, r, -math.pi / 2, 0)
-    cr.arc(x + w - r, y + h - r, r, 0, math.pi / 2)
-    cr.arc(x + r, y + h - r, r, math.pi / 2, math.pi)
-    cr.arc(x + r, y + r, r, math.pi, 3 * math.pi / 2)
-    cr.close_path()
-
-
-DISPLAY_CSS = """
-.latster-display, .latster-display.background {
-    background: transparent;
-    background-image: none;
-}
-
-.latster-display .empty-card {
-    background-color: rgba(17, 20, 28, 0.78);
-    border: 1px solid rgba(255, 255, 255, 0.14);
+DISPLAY_QSS = """
+QWidget#empty-card {
+    background-color: rgba(17, 20, 28, 205);
+    border: 1px solid rgba(255, 255, 255, 38);
     border-radius: 14px;
-    padding: 12px 14px;
 }
-
-.latster-display .empty-title {
+QLabel#empty-title {
     color: #eef2f7;
     font-weight: 700;
     font-size: 13px;
+    background: transparent;
 }
-
-.latster-display .empty-sub {
-    color: rgba(238, 242, 247, 0.62);
+QLabel#empty-sub {
+    color: rgba(238, 242, 247, 160);
     font-size: 11px;
+    background: transparent;
 }
-
-.latster-display button.attach-btn {
-    background-image: linear-gradient(135deg, #e03131, #991b1b);
+QPushButton#attach-primary {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #e03131, stop:1 #991b1b);
     border: none;
-    border-radius: 10px;
+    border-radius: 9px;
     padding: 6px 12px;
     color: #ffffff;
     font-weight: 700;
     font-size: 12px;
-    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
 }
-
-.latster-display button.attach-btn:hover {
-    opacity: 0.92;
+QPushButton#attach-primary:hover {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #f03e3e, stop:1 #b02121);
 }
-
-.latster-display button.attach-secondary {
-    background: rgba(255, 255, 255, 0.08);
-    border: 1px solid rgba(255, 255, 255, 0.15);
-    border-radius: 10px;
+QPushButton#attach-secondary {
+    background: rgba(255, 255, 255, 22);
+    border: 1px solid rgba(255, 255, 255, 40);
+    border-radius: 9px;
     padding: 6px 12px;
     color: #eef2f7;
     font-weight: 600;
     font-size: 12px;
 }
-
-.latster-display button.attach-secondary:hover {
-    background: rgba(255, 255, 255, 0.15);
-    border-color: rgba(224, 49, 49, 0.60);
+QPushButton#attach-secondary:hover {
+    background: rgba(255, 255, 255, 38);
+    border-color: rgba(224, 49, 49, 160);
 }
-
-.latster-display .hover-bar {
-    opacity: 0;
-    transition: opacity 160ms ease;
-}
-
-.latster-display.hovering .hover-bar {
-    opacity: 1;
-}
-
-.latster-display button.corner-btn {
+QPushButton.corner-btn {
     min-width: 24px;
+    max-width: 24px;
     min-height: 24px;
+    max-height: 24px;
     padding: 0;
     border: none;
     border-radius: 12px;
-    background: rgba(12, 15, 21, 0.72);
+    background: rgba(12, 15, 21, 185);
     color: #eef2f7;
+    font-size: 12px;
+    font-weight: 700;
 }
-
-.latster-display button.corner-btn:hover {
-    background: rgba(224, 49, 49, 0.85);
+QPushButton.corner-btn:hover {
+    background: rgba(224, 49, 49, 220);
 }
-
-.latster-display button.corner-btn.locked {
-    color: #e03131;
-    opacity: 1;
+QPushButton.corner-btn[locked="true"] {
+    color: #ff6b6b;
 }
-
-.latster-display #resize-grip {
-    color: rgba(255, 255, 255, 0.65);
-    opacity: 0;
-    transition: opacity 160ms ease;
+QMenu {
+    background: #141822;
+    color: #eef2f7;
+    border: 1px solid rgba(255, 255, 255, 30);
+    border-radius: 8px;
+    padding: 4px;
 }
-
-.latster-display.hovering #resize-grip {
-    opacity: 1;
+QMenu::item {
+    padding: 6px 16px;
+    border-radius: 5px;
+}
+QMenu::item:selected {
+    background: rgba(224, 49, 49, 180);
+    color: #ffffff;
+}
+QMenu::separator {
+    height: 1px;
+    background: rgba(255, 255, 255, 20);
+    margin: 4px 8px;
 }
 """
 
 
-class ResizeGrip(Gtk.DrawingArea):
-    def __init__(self):
-        super().__init__()
-        self.set_name("resize-grip")
-        self.set_size_request(14, 14)
-        self.set_halign(Gtk.Align.END)
-        self.set_valign(Gtk.Align.END)
-        self.set_margin_end(8)
-        self.set_margin_bottom(8)
-        self.connect("draw", self.on_draw)
+class ResizeGrip(QWidget):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFixedSize(14, 14)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
 
-    def on_draw(self, _w, cr):
-        ctx = self.get_style_context()
-        col = ctx.get_color(Gtk.StateFlags.NORMAL)
-        cr.set_source_rgba(col.red, col.green, col.blue, col.alpha)
-        cr.set_line_width(1.5)
-        cr.set_line_cap(1)
+    def paintEvent(self, _event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        pen = QPen(QColor(255, 255, 255, 165), 1.6)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        painter.setPen(pen)
         for offset in (4, 9):
-            cr.move_to(13 - offset, 13)
-            cr.line_to(13, 13 - offset)
-            cr.stroke()
+            painter.drawLine(13 - offset, 13, 13, 13 - offset)
 
 
-class DisplayWindow(Gtk.Window):
+class DisplayWindow(QWidget):
     _EDGE_CURSORS = {
-        (True, False, True, False): "nwse-resize",
-        (False, True, False, True): "nwse-resize",
-        (False, True, True, False): "nesw-resize",
-        (True, False, False, True): "nesw-resize",
-        (True, False, False, False): "ew-resize",
-        (False, True, False, False): "ew-resize",
-        (False, False, True, False): "ns-resize",
-        (False, False, False, True): "ns-resize",
+        (True, False, True, False): Qt.CursorShape.SizeFDiagCursor,
+        (False, True, False, True): Qt.CursorShape.SizeFDiagCursor,
+        (False, True, True, False): Qt.CursorShape.SizeBDiagCursor,
+        (True, False, False, True): Qt.CursorShape.SizeBDiagCursor,
+        (True, False, False, False): Qt.CursorShape.SizeHorCursor,
+        (False, True, False, False): Qt.CursorShape.SizeHorCursor,
+        (False, False, True, False): Qt.CursorShape.SizeVerCursor,
+        (False, False, False, True): Qt.CursorShape.SizeVerCursor,
     }
 
-    _css_loaded = False
-
     def __init__(self, app, disp_cfg):
-        super().__init__(type=Gtk.WindowType.TOPLEVEL)
+        super().__init__(None)
         self.app = app
         self.disp_id = disp_cfg["id"]
         self.cfg = dict(disp_cfg)
@@ -171,146 +143,114 @@ class DisplayWindow(Gtk.Window):
         self.media = None
         self.folder_files = []
         self.folder_index = 0
-        self.anim_timer = 0
-        self.slideshow_timer = 0
-        self.resize_render_timer = 0
         self.obscured = False
         self.hovering = False
 
         self.drag_mode = None
         self.drag_edges = (False, False, False, False)
-        self.drag_start_root = (0, 0)
+        self.drag_start_root = QPoint(0, 0)
         self.drag_start_rect = None
         self.drag_cur_rect = None
         self.drag_bound = None
         self.drag_obstacles = []
-        self._grab_seat = None
 
-        self.set_title(self.cfg["name"])
-        self.set_resizable(True)
-        self.set_accept_focus(False)
-        self.set_focus_on_map(False)
-        self.set_app_paintable(True)
+        self._anim_timer = QTimer(self)
+        self._anim_timer.setSingleShot(True)
+        self._anim_timer.timeout.connect(self._on_anim_tick)
+
+        self._slideshow_timer = QTimer(self)
+        self._slideshow_timer.timeout.connect(self._on_slideshow_tick)
+
+        self.setWindowTitle(self.cfg["name"])
+        self.setMinimumSize(64, 64)
+        self.setMouseTracking(True)
+        self.setStyleSheet(DISPLAY_QSS)
         apply_desktop_widget_hints(self, is_overlay=False)
 
-        geom = Gdk.Geometry()
-        geom.min_width = 64
-        geom.min_height = 64
-        self.set_geometry_hints(None, geom, Gdk.WindowHints.MIN_SIZE)
-
-        visual = self.get_screen().get_rgba_visual()
-        if visual is not None:
-            self.set_visual(visual)
-
-        if not DisplayWindow._css_loaded:
-            css = Gtk.CssProvider()
-            css.load_from_data(DISPLAY_CSS.encode())
-            Gtk.StyleContext.add_provider_for_screen(
-                self.get_screen(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
-            )
-            DisplayWindow._css_loaded = True
-
-        self.get_style_context().add_class("latster-display")
-
-        self.overlay = Gtk.Overlay()
-        self.canvas = Gtk.DrawingArea()
-        self.canvas.add_events(
-            Gdk.EventMask.BUTTON_PRESS_MASK
-            | Gdk.EventMask.BUTTON_RELEASE_MASK
-            | Gdk.EventMask.POINTER_MOTION_MASK
-            | Gdk.EventMask.ENTER_NOTIFY_MASK
-            | Gdk.EventMask.LEAVE_NOTIFY_MASK
-            | Gdk.EventMask.VISIBILITY_NOTIFY_MASK
-        )
-        self.canvas.connect("draw", self._on_draw)
-        self.canvas.connect("button-press-event", self._on_press)
-        self.canvas.connect("button-release-event", self._on_release)
-        self.canvas.connect("motion-notify-event", self._on_motion)
-        self.canvas.connect("enter-notify-event", self._on_enter)
-        self.canvas.connect("leave-notify-event", self._on_leave)
-        self.canvas.connect("visibility-notify-event", self._on_visibility)
-        self.overlay.add(self.canvas)
-
         self._build_overlay_ui()
-        self.add(self.overlay)
-
-        self.connect("enter-notify-event", self._on_enter)
-        self.connect("leave-notify-event", self._on_leave)
-        self.connect("delete-event", lambda *_: True)
-        self.connect("destroy", self._on_destroy)
-
         self._apply_geometry(self.cfg["x"], self.cfg["y"], self.cfg["width"], self.cfg["height"])
         self.reload_media()
         self.sync_visibility()
 
     def _build_overlay_ui(self):
-        self.empty_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        self.empty_box.get_style_context().add_class("empty-card")
-        self.empty_box.set_halign(Gtk.Align.CENTER)
-        self.empty_box.set_valign(Gtk.Align.CENTER)
+        self.empty_box = QWidget(self)
+        self.empty_box.setObjectName("empty-card")
+        ev = QVBoxLayout(self.empty_box)
+        ev.setContentsMargins(14, 12, 14, 12)
+        ev.setSpacing(6)
 
-        self.empty_title = Gtk.Label(label=self.cfg["name"])
-        self.empty_title.get_style_context().add_class("empty-title")
-        self.empty_sub = Gtk.Label(label=f"{self.cfg['width']} × {self.cfg['height']} px")
-        self.empty_sub.get_style_context().add_class("empty-sub")
+        self.empty_title = QLabel(self.cfg["name"], self.empty_box)
+        self.empty_title.setObjectName("empty-title")
+        self.empty_title.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
-        btn_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        btn_row.set_halign(Gtk.Align.CENTER)
-        btn_file = Gtk.Button(label="Attach Image / GIF")
-        btn_file.get_style_context().add_class("attach-btn")
-        btn_file.connect("clicked", lambda *_: self.app.pick_file_for_display(self.disp_id))
+        self.empty_sub = QLabel(f"{self.cfg['width']} × {self.cfg['height']} px", self.empty_box)
+        self.empty_sub.setObjectName("empty-sub")
+        self.empty_sub.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
-        btn_folder = Gtk.Button(label="Folder")
-        btn_folder.get_style_context().add_class("attach-secondary")
-        btn_folder.connect("clicked", lambda *_: self.app.pick_folder_for_display(self.disp_id))
+        btn_row = QHBoxLayout()
+        btn_row.setSpacing(6)
+        btn_file = QPushButton("Attach Image / GIF", self.empty_box)
+        btn_file.setObjectName("attach-primary")
+        btn_file.clicked.connect(lambda: self.app.pick_file_for_display(self.disp_id))
 
-        btn_row.pack_start(btn_file, False, False, 0)
-        btn_row.pack_start(btn_folder, False, False, 0)
+        btn_folder = QPushButton("Folder", self.empty_box)
+        btn_folder.setObjectName("attach-secondary")
+        btn_folder.clicked.connect(lambda: self.app.pick_folder_for_display(self.disp_id))
 
-        self.empty_box.pack_start(self.empty_title, False, False, 0)
-        self.empty_box.pack_start(self.empty_sub, False, False, 0)
-        self.empty_box.pack_start(btn_row, False, False, 0)
-        self.overlay.add_overlay(self.empty_box)
+        btn_row.addWidget(btn_file)
+        btn_row.addWidget(btn_folder)
+        ev.addWidget(self.empty_title)
+        ev.addWidget(self.empty_sub)
+        ev.addLayout(btn_row)
+        self.empty_box.adjustSize()
 
-        self.mini_attach = Gtk.Button(label="+ Attach")
-        self.mini_attach.get_style_context().add_class("attach-btn")
-        self.mini_attach.set_halign(Gtk.Align.CENTER)
-        self.mini_attach.set_valign(Gtk.Align.CENTER)
-        self.mini_attach.connect("clicked", lambda *_: self.app.pick_file_for_display(self.disp_id))
-        self.overlay.add_overlay(self.mini_attach)
+        self.mini_attach = QPushButton("+ Attach", self)
+        self.mini_attach.setObjectName("attach-primary")
+        self.mini_attach.clicked.connect(lambda: self.app.pick_file_for_display(self.disp_id))
+        self.mini_attach.adjustSize()
 
-        self.toolbar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
-        self.toolbar.get_style_context().add_class("hover-bar")
-        self.toolbar.set_halign(Gtk.Align.END)
-        self.toolbar.set_valign(Gtk.Align.START)
-        self.toolbar.set_margin_top(8)
-        self.toolbar.set_margin_end(8)
+        self.toolbar = QWidget(self)
+        tb_layout = QHBoxLayout(self.toolbar)
+        tb_layout.setContentsMargins(0, 0, 0, 0)
+        tb_layout.setSpacing(4)
 
-        self.btn_attach = self._corner_button("insert-image-symbolic", "Attach Image / GIF",
-                                              lambda *_: self.app.pick_file_for_display(self.disp_id))
-        self.btn_settings = self._corner_button("emblem-system-symbolic", "Display Settings",
-                                                lambda *_: self.app.open_settings(self.disp_id))
-        self.btn_lock = self._corner_button("changes-allow-symbolic", "Lock / Unlock",
-                                            lambda *_: self.app.toggle_lock_display(self.disp_id))
-        self.btn_close = self._corner_button("window-close-symbolic", "Remove Display",
-                                             lambda *_: self.app.remove_display(self.disp_id))
+        self.btn_attach = self._corner_button("+", "Attach Image / GIF", lambda: self.app.pick_file_for_display(self.disp_id))
+        self.btn_settings = self._corner_button("*", "Display Settings", lambda: self.app.open_settings(self.disp_id))
+        self.btn_lock = self._corner_button("U", "Lock / Unlock", lambda: self.app.toggle_lock_display(self.disp_id))
+        self.btn_close = self._corner_button("×", "Remove Display", lambda: self.app.remove_display(self.disp_id))
 
-        self.toolbar.pack_start(self.btn_attach, False, False, 0)
-        self.toolbar.pack_start(self.btn_settings, False, False, 0)
-        self.toolbar.pack_start(self.btn_lock, False, False, 0)
-        self.toolbar.pack_start(self.btn_close, False, False, 0)
-        self.overlay.add_overlay(self.toolbar)
+        tb_layout.addWidget(self.btn_attach)
+        tb_layout.addWidget(self.btn_settings)
+        tb_layout.addWidget(self.btn_lock)
+        tb_layout.addWidget(self.btn_close)
+        self.toolbar.adjustSize()
+        self.toolbar.hide()
 
-        self.grip = ResizeGrip()
-        self.overlay.add_overlay(self.grip)
+        self.grip = ResizeGrip(self)
+        self.grip.hide()
 
-    def _corner_button(self, icon_name, tooltip, callback):
-        btn = Gtk.Button()
-        btn.set_image(Gtk.Image.new_from_icon_name(icon_name, Gtk.IconSize.MENU))
-        btn.set_tooltip_text(tooltip)
-        btn.get_style_context().add_class("corner-btn")
-        btn.connect("clicked", callback)
+    def _corner_button(self, text, tooltip, callback):
+        btn = QPushButton(text, self.toolbar)
+        btn.setProperty("class", "corner-btn")
+        btn.setToolTip(tooltip)
+        btn.clicked.connect(callback)
         return btn
+
+    def _layout_children(self):
+        w = max(1, self.width())
+        h = max(1, self.height())
+
+        self.empty_box.adjustSize()
+        ew, eh = self.empty_box.width(), self.empty_box.height()
+        self.empty_box.move((w - ew) // 2, (h - eh) // 2)
+
+        self.mini_attach.adjustSize()
+        mw, mh = self.mini_attach.width(), self.mini_attach.height()
+        self.mini_attach.move((w - mw) // 2, (h - mh) // 2)
+
+        self.toolbar.adjustSize()
+        self.toolbar.move(max(4, w - self.toolbar.width() - 8), 8)
+        self.grip.move(max(0, w - self.grip.width() - 8), max(0, h - self.grip.height() - 8))
 
     def current_rect(self):
         return Rect(int(self.cfg["x"]), int(self.cfg["y"]), int(self.cfg["width"]), int(self.cfg["height"]))
@@ -323,41 +263,38 @@ class DisplayWindow(Gtk.Window):
         h = int(self.cfg["height"])
         is_empty = self.media is None
         large = w >= 170 and h >= 110
-        self.empty_box.set_visible(is_empty and large)
-        self.mini_attach.set_visible(is_empty and not large)
+        self.empty_box.setVisible(is_empty and large)
+        self.mini_attach.setVisible(is_empty and not large)
 
     def _apply_geometry(self, x, y, w, h):
         self.cfg["x"] = int(x)
         self.cfg["y"] = int(y)
         self.cfg["width"] = int(w)
         self.cfg["height"] = int(h)
-        self.resize(int(w), int(h))
-        self.move(int(x), int(y))
-        self.empty_sub.set_text(f"{int(w)} × {int(h)} px")
+        self.setGeometry(int(x), int(y), int(w), int(h))
+        self.empty_sub.setText(f"{int(w)} × {int(h)} px")
         self._sync_empty_prompt()
+        self._layout_children()
 
     def _update_lock_ui(self):
         locked = bool(self.cfg.get("locked"))
-        ctx = self.btn_lock.get_style_context()
-        if locked:
-            ctx.add_class("locked")
-            self.btn_lock.set_image(Gtk.Image.new_from_icon_name("changes-prevent-symbolic", Gtk.IconSize.MENU))
-            self.grip.hide()
-        else:
-            ctx.remove_class("locked")
-            self.btn_lock.set_image(Gtk.Image.new_from_icon_name("changes-allow-symbolic", Gtk.IconSize.MENU))
-            self.grip.show()
+        self.btn_lock.setText("L" if locked else "U")
+        self.btn_lock.setProperty("locked", "true" if locked else "false")
+        self.btn_lock.style().unpolish(self.btn_lock)
+        self.btn_lock.style().polish(self.btn_lock)
+        self.grip.setVisible(self.hovering and not locked)
 
     def sync_visibility(self):
         if self.cfg.get("visible", True):
-            self.show_all()
+            self.show()
             apply_below_layer(self)
-            self.move(int(self.cfg["x"]), int(self.cfg["y"]))
+            self.setGeometry(int(self.cfg["x"]), int(self.cfg["y"]), int(self.cfg["width"]), int(self.cfg["height"]))
             self._update_lock_ui()
             self._sync_empty_prompt()
+            self._layout_children()
             self._sync_anim_timer()
         else:
-            self._stop_anim_timer()
+            self._anim_timer.stop()
             self.hide()
 
     def update_from_config(self, new_cfg, reload_media_needed=False):
@@ -366,8 +303,8 @@ class DisplayWindow(Gtk.Window):
         old_src = (self.cfg["source_type"], self.cfg["source_path"])
         old_interval = total_interval_seconds(self.cfg)
         self.cfg = dict(new_cfg)
-        self.set_title(self.cfg["name"])
-        self.empty_title.set_text(self.cfg["name"])
+        self.setWindowTitle(self.cfg["name"])
+        self.empty_title.setText(self.cfg["name"])
 
         self._apply_geometry(self.cfg["x"], self.cfg["y"], self.cfg["width"], self.cfg["height"])
         self._update_lock_ui()
@@ -380,20 +317,10 @@ class DisplayWindow(Gtk.Window):
             self.reload_media(keep_folder_index=(new_src == old_src))
         elif total_interval_seconds(self.cfg) != old_interval:
             self._reset_slideshow_timer()
-        self.canvas.queue_draw()
-
-    def _stop_anim_timer(self):
-        if self.anim_timer:
-            GLib.source_remove(self.anim_timer)
-            self.anim_timer = 0
-
-    def _stop_slideshow_timer(self):
-        if self.slideshow_timer:
-            GLib.source_remove(self.slideshow_timer)
-            self.slideshow_timer = 0
+        self.update()
 
     def _release_media(self):
-        self._stop_anim_timer()
+        self._anim_timer.stop()
         if self.media is not None:
             self.media.release()
             self.media = None
@@ -407,7 +334,7 @@ class DisplayWindow(Gtk.Window):
         fit = self.cfg.get("fit_mode", "cover")
 
         if src_type == "file" and src_path:
-            self._stop_slideshow_timer()
+            self._slideshow_timer.stop()
             self.folder_files = []
             self.folder_index = 0
             self.media = load_media(src_path, w, h, fit)
@@ -419,33 +346,33 @@ class DisplayWindow(Gtk.Window):
                 self.media = load_media(self.folder_files[self.folder_index], w, h, fit)
             self._reset_slideshow_timer()
         else:
-            self._stop_slideshow_timer()
+            self._slideshow_timer.stop()
             self.folder_files = []
             self.folder_index = 0
 
         self._sync_empty_prompt()
         self._sync_anim_timer()
-        self.canvas.queue_draw()
+        self.update()
 
     def _reset_slideshow_timer(self):
-        self._stop_slideshow_timer()
+        self._slideshow_timer.stop()
         if self.cfg.get("source_type") == "folder" and len(self.folder_files) > 1:
             sec = total_interval_seconds(self.cfg)
-            self.slideshow_timer = GLib.timeout_add_seconds(sec, self._on_slideshow_tick)
+            self._slideshow_timer.start(sec * 1000)
 
     def _on_slideshow_tick(self):
         if self.cfg.get("source_type") != "folder":
-            self.slideshow_timer = 0
-            return False
+            self._slideshow_timer.stop()
+            return
         current_path = self.folder_files[self.folder_index] if self.folder_files else ""
         refreshed = list_folder_images(self.cfg.get("source_path", ""))
         self.folder_files = refreshed
         if not self.folder_files:
             self._release_media()
             self._sync_empty_prompt()
-            self.canvas.queue_draw()
-            self.slideshow_timer = 0
-            return False
+            self.update()
+            self._slideshow_timer.stop()
+            return
         if current_path in self.folder_files:
             self.folder_index = (self.folder_files.index(current_path) + 1) % len(self.folder_files)
         else:
@@ -459,96 +386,85 @@ class DisplayWindow(Gtk.Window):
         )
         self._sync_empty_prompt()
         self._sync_anim_timer()
-        self.canvas.queue_draw()
-        return True
+        self.update()
 
     def _sync_anim_timer(self):
-        self._stop_anim_timer()
+        self._anim_timer.stop()
         if self.media is None or not self.media.is_animated:
             return
-        if not self.cfg.get("visible", True):
+        if not self.cfg.get("visible", True) or not self.isVisible():
             return
         if self.obscured and self.app.cfg.get("pause_when_obscured", True):
             return
         delay = self.media.next_delay_ms()
         if delay is not None:
-            self.anim_timer = GLib.timeout_add(delay, self._on_anim_tick)
+            self._anim_timer.start(delay)
 
     def _on_anim_tick(self):
-        self.anim_timer = 0
         if self.media is None or not self.media.is_animated:
-            return False
+            return
         if not self.cfg.get("visible", True) or (self.obscured and self.app.cfg.get("pause_when_obscured", True)):
-            return False
+            return
         if self.media.advance():
-            self.canvas.queue_draw()
+            self.update()
         delay = self.media.next_delay_ms()
         if delay is not None:
-            self.anim_timer = GLib.timeout_add(delay, self._on_anim_tick)
-        return False
+            self._anim_timer.start(delay)
 
-    def _on_visibility(self, _w, event):
-        self.obscured = event.state == Gdk.VisibilityState.FULLY_OBSCURED
+    def changeEvent(self, event):
+        if event.type() == QEvent.Type.WindowStateChange:
+            self.obscured = bool(self.windowState() & Qt.WindowState.WindowMinimized)
+            self._sync_anim_timer()
+        super().changeEvent(event)
+
+    def hideEvent(self, event):
+        self._anim_timer.stop()
+        super().hideEvent(event)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        apply_below_layer(self)
         self._sync_anim_timer()
-        return False
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._layout_children()
 
     def _resize_edges_at(self, x, y):
         if self.cfg.get("locked"):
             return (False, False, False, False)
-        w = self.cfg["width"]
-        h = self.cfg["height"]
+        w = self.width()
+        h = self.height()
         m = 12
         return (x < m, x >= w - m, y < m, y >= h - m)
 
-    def _on_enter(self, _w, _event):
+    def enterEvent(self, event):
         self.hovering = True
-        self.get_style_context().add_class("hovering")
-        self.canvas.queue_draw()
-        return False
+        self.toolbar.show()
+        self.grip.setVisible(not bool(self.cfg.get("locked")))
+        self.update()
+        super().enterEvent(event)
 
-    def _on_leave(self, _w, event):
-        if event.detail != Gdk.NotifyType.INFERIOR:
-            self.hovering = False
-            self.get_style_context().remove_class("hovering")
-            win = self.canvas.get_window()
-            if win is not None and self.drag_mode is None:
-                win.set_cursor(None)
-            self.canvas.queue_draw()
-        return False
+    def leaveEvent(self, event):
+        self.hovering = False
+        self.toolbar.hide()
+        self.grip.hide()
+        if self.drag_mode is None:
+            self.unsetCursor()
+        self.update()
+        super().leaveEvent(event)
 
-    def _grab_pointer(self):
-        win = self.canvas.get_window()
-        if win is None or self._grab_seat is not None:
+    def mousePressEvent(self, event):
+        if event.button() != Qt.MouseButton.LeftButton or self.cfg.get("locked"):
+            super().mousePressEvent(event)
             return
-        seat = self.get_display().get_default_seat()
-        if seat is not None:
-            status = seat.grab(win, Gdk.SeatCapabilities.POINTER, False, None, None, None, None)
-            if status == Gdk.GrabStatus.SUCCESS:
-                self._grab_seat = seat
-
-    def _ungrab_pointer(self):
-        if self._grab_seat is not None:
-            try:
-                self._grab_seat.ungrab()
-            except Exception:
-                pass
-            self._grab_seat = None
-
-    def _on_press(self, _w, event):
-        if event.button == 3:
-            self._show_menu(event)
-            return True
-        if event.button != 1:
-            return False
-        if self.cfg.get("locked"):
-            return False
-
-        edges = self._resize_edges_at(event.x, event.y)
+        pos = event.position().toPoint()
+        edges = self._resize_edges_at(pos.x(), pos.y())
         cur = self.current_rect()
         _, bound = pick_monitor_workarea(cur, self.cfg.get("monitor", -1))
         self.drag_bound = bound
         self.drag_obstacles = self.app.obstacles_for(self.disp_id)
-        self.drag_start_root = (int(round(event.x_root)), int(round(event.y_root)))
+        self.drag_start_root = event.globalPosition().toPoint()
         self.drag_start_rect = cur
         self.drag_cur_rect = cur
 
@@ -558,21 +474,24 @@ class DisplayWindow(Gtk.Window):
         else:
             self.drag_mode = "move"
             self.drag_edges = (False, False, False, False)
-        self._grab_pointer()
-        return True
+        self.grabMouse()
+        event.accept()
 
-    def _on_motion(self, _w, event):
+    def mouseMoveEvent(self, event):
         if self.drag_mode is None:
-            win = self.canvas.get_window()
-            if win is not None:
-                edges = self._resize_edges_at(event.x, event.y)
-                cursor_name = self._EDGE_CURSORS.get(edges)
-                win.set_cursor(Gdk.Cursor.new_from_name(self.get_display(), cursor_name) if cursor_name else None)
-            return False
+            pos = event.position().toPoint()
+            edges = self._resize_edges_at(pos.x(), pos.y())
+            cursor_shape = self._EDGE_CURSORS.get(edges)
+            if cursor_shape is not None:
+                self.setCursor(cursor_shape)
+            else:
+                self.unsetCursor()
+            super().mouseMoveEvent(event)
+            return
 
-        rx, ry = int(round(event.x_root)), int(round(event.y_root))
-        sx, sy = self.drag_start_root
-        dx, dy = rx - sx, ry - sy
+        gpos = event.globalPosition().toPoint()
+        dx = gpos.x() - self.drag_start_root.x()
+        dy = gpos.y() - self.drag_start_root.y()
         sr = self.drag_start_rect
         prev = self.drag_cur_rect or sr
 
@@ -594,15 +513,16 @@ class DisplayWindow(Gtk.Window):
         if resolved != prev:
             self.drag_cur_rect = resolved
             self._apply_geometry(resolved.x, resolved.y, resolved.w, resolved.h)
-            self.canvas.queue_draw()
-        return True
+            self.update()
+        event.accept()
 
-    def _on_release(self, _w, event):
-        if event.button != 1 or self.drag_mode is None:
-            return False
+    def mouseReleaseEvent(self, event):
+        if event.button() != Qt.MouseButton.LeftButton or self.drag_mode is None:
+            super().mouseReleaseEvent(event)
+            return
         mode = self.drag_mode
         self.drag_mode = None
-        self._ungrab_pointer()
+        self.releaseMouse()
         final = self.drag_cur_rect or self.current_rect()
         start_rect = self.drag_start_rect or final
         size_changed = (final.w, final.h) != (start_rect.w, start_rect.h)
@@ -618,81 +538,64 @@ class DisplayWindow(Gtk.Window):
             },
             reload_media_needed=(mode == "resize" and size_changed),
         )
-        return True
+        event.accept()
 
-    def _on_draw(self, _w, cr):
-        alloc = self.canvas.get_allocation()
-        w, h = float(alloc.width), float(alloc.height)
+    def paintEvent(self, _event):
+        w = float(self.width())
+        h = float(self.height())
         if w <= 1 or h <= 1:
-            return False
+            return
 
-        radius = float(self.cfg.get("corner_radius", 16))
-        cr.save()
-        rounded_rect_path(cr, 0, 0, w, h, radius)
-        cr.clip()
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
 
-        surface = self.media.current_surface() if self.media is not None else None
-        if surface is not None:
-            sw, sh = float(surface.get_width()), float(surface.get_height())
-            if sw > 0 and sh > 0:
-                if sw != w or sh != h:
-                    cr.save()
-                    cr.scale(w / sw, h / sh)
-                    cr.set_source_surface(surface, 0, 0)
-                    cr.get_source().set_filter(cairo.FILTER_BILINEAR)
-                    cr.paint()
-                    cr.restore()
-                else:
-                    cr.set_source_surface(surface, 0, 0)
-                    cr.paint()
+        radius = max(0.0, min(float(self.cfg.get("corner_radius", 16)), w / 2.0, h / 2.0))
+        clip_path = QPainterPath()
+        clip_path.addRoundedRect(QRectF(0.0, 0.0, w, h), radius, radius)
+
+        painter.save()
+        painter.setClipPath(clip_path)
+
+        pm = self.media.current_pixmap() if self.media is not None else None
+        img = self.media.current_image() if (self.media is not None and pm is None) else None
+        if pm is not None and not pm.isNull():
+            painter.drawPixmap(QRectF(0.0, 0.0, w, h), pm, QRectF(0.0, 0.0, pm.width(), pm.height()))
+        elif img is not None and not img.isNull():
+            painter.drawImage(QRectF(0.0, 0.0, w, h), img, QRectF(0.0, 0.0, img.width(), img.height()))
         else:
-            cr.set_source_rgba(0.06, 0.08, 0.11, 0.60)
-            cr.paint()
-            pat = cairo.LinearGradient(0, 0, w, h)
-            pat.add_color_stop_rgba(0, 0.88, 0.19, 0.19, 0.10)
-            pat.add_color_stop_rgba(1, 0.04, 0.05, 0.08, 0.02)
-            cr.set_source(pat)
-            cr.paint()
+            painter.fillRect(QRectF(0.0, 0.0, w, h), QColor(15, 20, 28, 155))
+            grad = QLinearGradient(0.0, 0.0, w, h)
+            grad.setColorAt(0.0, QColor(224, 49, 49, 26))
+            grad.setColorAt(1.0, QColor(10, 12, 20, 6))
+            painter.fillRect(QRectF(0.0, 0.0, w, h), grad)
 
-        cr.restore()
+        painter.restore()
 
-        if self.hovering or surface is None:
-            rounded_rect_path(cr, 0.5, 0.5, max(1.0, w - 1.0), max(1.0, h - 1.0), radius)
-            cr.set_line_width(1.2)
-            if self.hovering:
-                cr.set_source_rgba(0.88, 0.19, 0.19, 0.78)
-            else:
-                cr.set_source_rgba(1.0, 1.0, 1.0, 0.16)
-            cr.stroke()
+        if self.hovering or self.media is None:
+            border_path = QPainterPath()
+            border_r = max(0.0, min(radius, (w - 1.0) / 2.0, (h - 1.0) / 2.0))
+            border_path.addRoundedRect(QRectF(0.5, 0.5, max(1.0, w - 1.0), max(1.0, h - 1.0)), border_r, border_r)
+            color = QColor(224, 49, 49, 200) if self.hovering else QColor(255, 255, 255, 42)
+            painter.setPen(QPen(color, 1.2))
+            painter.drawPath(border_path)
 
-        return False
-
-    def _show_menu(self, event):
-        menu = Gtk.Menu()
+    def contextMenuEvent(self, event):
+        menu = QMenu(self)
         lock_label = "Unlock Position & Size" if self.cfg.get("locked") else "Lock Position & Size"
-        items = [
-            ("Attach Image / GIF…", lambda *_: self.app.pick_file_for_display(self.disp_id)),
-            ("Attach Folder…", lambda *_: self.app.pick_folder_for_display(self.disp_id)),
-            None,
-            ("Display Settings…", lambda *_: self.app.open_settings(self.disp_id)),
-            (lock_label, lambda *_: self.app.toggle_lock_display(self.disp_id)),
-            ("Hide Display", lambda *_: self.app.update_display(self.disp_id, {"visible": False})),
-            ("Remove Display", lambda *_: self.app.remove_display(self.disp_id)),
-            None,
-            ("Quit All", lambda *_: self.app.quit()),
-        ]
-        for entry in items:
-            if entry is None:
-                menu.append(Gtk.SeparatorMenuItem())
-                continue
-            label, cb = entry
-            item = Gtk.MenuItem(label=label)
-            item.connect("activate", cb)
-            menu.append(item)
-        menu.show_all()
-        menu.popup_at_pointer(event)
+        menu.addAction("Attach Image / GIF…", lambda: self.app.pick_file_for_display(self.disp_id))
+        menu.addAction("Attach Folder…", lambda: self.app.pick_folder_for_display(self.disp_id))
+        menu.addSeparator()
+        menu.addAction("Display Settings…", lambda: self.app.open_settings(self.disp_id))
+        menu.addAction(lock_label, lambda: self.app.toggle_lock_display(self.disp_id))
+        menu.addAction("Hide Display", lambda: self.app.update_display(self.disp_id, {"visible": False}))
+        menu.addAction("Remove Display", lambda: self.app.remove_display(self.disp_id))
+        menu.addSeparator()
+        menu.addAction("Quit All", lambda: self.app.quit())
+        menu.exec(event.globalPos())
 
-    def _on_destroy(self, *_):
-        self._ungrab_pointer()
-        self._stop_slideshow_timer()
+    def closeEvent(self, event):
+        self._anim_timer.stop()
+        self._slideshow_timer.stop()
         self._release_media()
+        super().closeEvent(event)

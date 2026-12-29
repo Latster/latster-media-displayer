@@ -20,13 +20,11 @@ from platform_api.single_instance import SingleInstanceServer, send_command
 
 configure_display_backend()
 
-import gi
+from PySide6.QtCore import QTimer
+from PySide6.QtGui import QIcon
+from PySide6.QtWidgets import QApplication, QFileDialog
 
-gi.require_version("Gtk", "3.0")
-gi.require_version("Gdk", "3.0")
-from gi.repository import GLib, Gtk
-
-from latster_settings import SettingsWindow, load_logo_pixbuf, logo_path
+from latster_settings import SettingsWindow, load_logo_pixmap, logo_path
 from media_core.bounds import (
     Rect,
     all_obstacles,
@@ -57,32 +55,37 @@ SCRIPT_PATH = os.path.realpath(__file__)
 
 
 class LatsterMediaDisplayerApp:
-    def __init__(self, open_settings_on_start=True, open_new_on_start=False):
+    def __init__(self, qt_app, open_settings_on_start=True, open_new_on_start=False):
+        self.qt_app = qt_app
         self.cfg = load_config()
         self.windows = {}
         self.settings_win = None
         self.overlay_win = None
-        self.save_source = 0
         self.hotkeys = HotkeyManager()
         self.hotkey_status = "off"
 
-        icon = load_logo_pixbuf(48)
-        if icon is not None:
-            Gtk.Window.set_default_icon(icon)
+        self._save_timer = QTimer()
+        self._save_timer.setSingleShot(True)
+        self._save_timer.setInterval(350)
+        self._save_timer.timeout.connect(self._flush_save)
+
+        icon_pm = load_logo_pixmap(48)
+        if icon_pm is not None:
+            self.qt_app.setWindowIcon(QIcon(icon_pm))
 
         self._normalize_initial_displays()
         self._sync_windows()
         self.apply_hotkey()
 
         if open_new_on_start:
-            GLib.idle_add(self.start_new_display_overlay)
+            QTimer.singleShot(0, self.start_new_display_overlay)
         elif open_settings_on_start:
-            GLib.idle_add(self.open_settings)
+            QTimer.singleShot(0, self.open_settings)
 
     def _normalize_initial_displays(self):
         placed = []
         changed = False
-        for idx, d in enumerate(self.cfg.get("displays", []), start=1):
+        for d in self.cfg.get("displays", []):
             r = Rect(d["x"], d["y"], d["width"], d["height"])
             mon_idx, bound = pick_monitor_workarea(r, d.get("monitor", -1))
             clamped = clamp_rect_to_bound(r, bound)
@@ -130,7 +133,8 @@ class LatsterMediaDisplayerApp:
         for did in list(self.windows.keys()):
             if did not in wanted_ids:
                 win = self.windows.pop(did)
-                win.destroy()
+                win.close()
+                win.deleteLater()
         for d in self.cfg.get("displays", []):
             did = d["id"]
             if did not in self.windows:
@@ -145,25 +149,18 @@ class LatsterMediaDisplayerApp:
         return -1, None
 
     def schedule_save(self):
-        if self.save_source:
-            GLib.source_remove(self.save_source)
-        self.save_source = GLib.timeout_add(350, self._flush_save)
+        self._save_timer.start()
 
     def _flush_save(self):
-        self.save_source = 0
         save_config(self.cfg)
-        return False
 
     def _flush_pending_save(self):
-        if self.save_source:
-            GLib.source_remove(self.save_source)
-            self.save_source = 0
+        if self._save_timer.isActive():
+            self._save_timer.stop()
         save_config(self.cfg)
 
     def reload_from_disk(self):
-        if self.save_source:
-            GLib.source_remove(self.save_source)
-            self.save_source = 0
+        self._save_timer.stop()
         self.cfg = load_config()
         self._normalize_initial_displays()
         self._sync_windows(force_reload=True)
@@ -194,15 +191,20 @@ class LatsterMediaDisplayerApp:
     def open_settings(self, disp_id=None):
         if self.settings_win is None:
             self.settings_win = SettingsWindow(self, selected_id=disp_id)
-            self.settings_win.connect("destroy", self._on_settings_closed)
+            self.settings_win.closed.connect(self._on_settings_closed)
+            self.settings_win.show()
         else:
             if disp_id:
                 self.settings_win.sync_from_config(disp_id)
-            self.settings_win.present()
-        return False
+            self.settings_win.show()
+            self.settings_win.raise_()
+            self.settings_win.activateWindow()
 
-    def _on_settings_closed(self, *_):
+    def _on_settings_closed(self):
+        win = self.settings_win
         self.settings_win = None
+        if win is not None:
+            win.deleteLater()
         if not self.cfg.get("displays") and self.overlay_win is None:
             self.quit()
 
@@ -210,10 +212,11 @@ class LatsterMediaDisplayerApp:
         if self.settings_win is not None:
             self.settings_win.sync_from_config(focus_id)
 
-    def start_new_display_overlay(self, *_):
+    def start_new_display_overlay(self):
         if self.overlay_win is not None:
-            self.overlay_win.present()
-            return False
+            self.overlay_win.raise_()
+            self.overlay_win.activateWindow()
+            return
         if self.settings_win is not None:
             self.settings_win.hide()
         obs = self.obstacles_for(exclude_id=None)
@@ -222,16 +225,19 @@ class LatsterMediaDisplayerApp:
             self.overlay_win = None
             self.create_display(rect, mon_idx)
             if self.settings_win is not None:
-                self.settings_win.present()
+                self.settings_win.show()
+                self.settings_win.raise_()
+                self.settings_win.activateWindow()
 
         def on_cancel():
             self.overlay_win = None
             if self.settings_win is not None:
-                self.settings_win.present()
+                self.settings_win.show()
+                self.settings_win.raise_()
+                self.settings_win.activateWindow()
 
         self.overlay_win = SelectionOverlay(obs, on_confirm=on_confirm, on_cancel=on_cancel)
-        self.overlay_win.show_all()
-        return False
+        self.overlay_win.show()
 
     def create_display(self, rect, mon_idx):
         idx = len(self.cfg["displays"]) + 1
@@ -294,7 +300,8 @@ class LatsterMediaDisplayerApp:
         self.cfg["displays"].pop(idx)
         win = self.windows.pop(disp_id, None)
         if win is not None:
-            win.destroy()
+            win.close()
+            win.deleteLater()
         self.schedule_save()
         self._sync_settings_ui()
 
@@ -326,29 +333,13 @@ class LatsterMediaDisplayerApp:
         self._sync_settings_ui()
 
     def pick_file_for_display(self, disp_id, parent=None):
-        dialog = Gtk.FileChooserDialog(
-            title="Choose Image or GIF",
-            parent=parent or self.settings_win,
-            action=Gtk.FileChooserAction.OPEN,
+        exts = " ".join(f"*.{ext} *.{ext.upper()}" for ext in sorted(SUPPORTED_EXTENSIONS))
+        chosen, _ = QFileDialog.getOpenFileName(
+            parent or self.settings_win,
+            "Choose Image or GIF",
+            "",
+            f"All Supported Images & GIFs ({exts});;All Files (*)",
         )
-        dialog.add_buttons(
-            Gtk.STOCK_CANCEL, Gtk.ResponseType.CANCEL,
-            Gtk.STOCK_OPEN, Gtk.ResponseType.OK,
-        )
-        img_filter = Gtk.FileFilter()
-        img_filter.set_name("All Supported Images & GIFs")
-        for ext in sorted(SUPPORTED_EXTENSIONS):
-            img_filter.add_pattern(f"*.{ext}")
-            img_filter.add_pattern(f"*.{ext.upper()}")
-        dialog.add_filter(img_filter)
-        all_filter = Gtk.FileFilter()
-        all_filter.set_name("All Files")
-        all_filter.add_pattern("*")
-        dialog.add_filter(all_filter)
-
-        resp = dialog.run()
-        chosen = dialog.get_filename() if resp == Gtk.ResponseType.OK else None
-        dialog.destroy()
         if chosen:
             self.update_display(
                 disp_id,
@@ -357,18 +348,11 @@ class LatsterMediaDisplayerApp:
             )
 
     def pick_folder_for_display(self, disp_id, parent=None):
-        dialog = Gtk.FileChooserDialog(
-            title="Choose Image Folder",
-            parent=parent or self.settings_win,
-            action=Gtk.FileChooserAction.SELECT_FOLDER,
+        chosen = QFileDialog.getExistingDirectory(
+            parent or self.settings_win,
+            "Choose Image Folder",
+            "",
         )
-        dialog.add_buttons(
-            Gtk.STOCK_CANCEL, Gtk.ResponseType.CANCEL,
-            Gtk.STOCK_OPEN, Gtk.ResponseType.OK,
-        )
-        resp = dialog.run()
-        chosen = dialog.get_filename() if resp == Gtk.ResponseType.OK else None
-        dialog.destroy()
         if chosen:
             self.update_display(
                 disp_id,
@@ -393,18 +377,25 @@ class LatsterMediaDisplayerApp:
             self.reload_from_disk()
         elif cmd == "quit":
             self.quit()
-        return False
 
-    def quit(self, *_):
+    def quit(self):
         self.suspend_hotkey()
-        if self.save_source:
-            GLib.source_remove(self.save_source)
-            self.save_source = 0
-        save_config(self.cfg)
+        self._flush_pending_save()
         for win in list(self.windows.values()):
-            win.destroy()
+            win.close()
+            win.deleteLater()
         self.windows.clear()
-        Gtk.main_quit()
+        if self.settings_win is not None:
+            win = self.settings_win
+            self.settings_win = None
+            win.close()
+            win.deleteLater()
+        if self.overlay_win is not None:
+            ov = self.overlay_win
+            self.overlay_win = None
+            ov.close()
+            ov.deleteLater()
+        self.qt_app.quit()
 
 
 def _resolve_cli_pack_path(raw_target):
@@ -463,23 +454,26 @@ def main():
     if args.command is None and not args.background and send_command("settings", APP_NAME):
         return 0
 
-    GLib.set_prgname(APP_NAME)
-    GLib.set_application_name("Latster Media Displayer")
+    qt_app = QApplication([APP_NAME])
+    qt_app.setApplicationName("Latster Media Displayer")
+    qt_app.setDesktopFileName(APP_NAME)
+    qt_app.setQuitOnLastWindowClosed(False)
+
     ensure_desktop_entry(SCRIPT_PATH, icon_file=logo_path() or "")
 
     app = LatsterMediaDisplayerApp(
+        qt_app,
         open_settings_on_start=(not args.background and args.command != "new"),
         open_new_on_start=(args.command == "new"),
     )
-    ipc = SingleInstanceServer(APP_NAME, on_command=app.handle_command, dispatch=GLib.idle_add)
+    ipc = SingleInstanceServer(APP_NAME, on_command=app.handle_command)
     ipc.start()
-    install_signal_handlers(app.handle_command)
+    _sig_notifier = install_signal_handlers(app.handle_command)
 
     try:
-        Gtk.main()
+        return qt_app.exec()
     finally:
         ipc.stop()
-    return 0
 
 
 if __name__ == "__main__":

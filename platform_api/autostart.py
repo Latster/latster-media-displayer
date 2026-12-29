@@ -28,6 +28,19 @@ def is_autostart_enabled(app_name=APP_NAME):
     return os.path.isfile(autostart_path(app_name))
 
 
+def _windows_autostart_command(script_path):
+    if getattr(sys, "frozen", False):
+        return f'"{sys.executable}" --background'
+    py_exe = sys.executable
+    if py_exe.lower().endswith("python.exe"):
+        pythonw = py_exe[:-10] + "pythonw.exe"
+        if os.path.isfile(pythonw):
+            py_exe = pythonw
+    if str(script_path).endswith(".py"):
+        return f'"{py_exe}" "{script_path}" --background'
+    return f'"{script_path}" --background'
+
+
 def _set_windows_autostart(enabled, script_path):
     try:
         import winreg
@@ -41,11 +54,7 @@ def _set_windows_autostart(enabled, script_path):
                 except FileNotFoundError:
                     pass
                 return True
-            cmd = (
-                f'"{sys.executable}" "{script_path}" --background'
-                if str(script_path).endswith(".py")
-                else f'"{script_path}" --background'
-            )
+            cmd = _windows_autostart_command(script_path)
             winreg.SetValueEx(key, WINDOWS_VALUE_NAME, 0, winreg.REG_SZ, cmd)
             return True
     except OSError:
@@ -62,7 +71,12 @@ def _set_macos_autostart(enabled, script_path, app_name):
         except OSError:
             return False
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    args = [sys.executable, script_path, "--background"] if str(script_path).endswith(".py") else [script_path, "--background"]
+    if getattr(sys, "frozen", False):
+        args = [sys.executable, "--background"]
+    elif str(script_path).endswith(".py"):
+        args = [sys.executable, script_path, "--background"]
+    else:
+        args = [script_path, "--background"]
     payload = {
         "Label": f"com.latster.{app_name}",
         "ProgramArguments": args,
@@ -93,11 +107,12 @@ def _set_linux_autostart(enabled, script_path, icon_path, app_name):
         except OSError:
             return False
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    exec_line = (
-        f'Exec=python3 "{script_path}" --background'
-        if str(script_path).endswith(".py")
-        else f'Exec="{script_path}" --background'
-    )
+    if getattr(sys, "frozen", False):
+        exec_line = f'Exec="{sys.executable}" --background'
+    elif str(script_path).endswith(".py"):
+        exec_line = f'Exec=python3 "{script_path}" --background'
+    else:
+        exec_line = f'Exec="{script_path}" --background'
     lines = [
         "[Desktop Entry]",
         "Type=Application",

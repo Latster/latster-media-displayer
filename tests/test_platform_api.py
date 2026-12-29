@@ -100,6 +100,13 @@ class SingleInstanceTests(unittest.TestCase):
                 with mock.patch.object(single_instance, "lock_file_path", return_value=lock_p):
                     for cmd in ("toggle", "settings", "new", "reload", "quit"):
                         self.assertTrue(single_instance.send_command(cmd, "latster-media-displayer"))
+                try:
+                    from PySide6.QtCore import QCoreApplication
+                    app = QCoreApplication.instance()
+                    if app is not None:
+                        app.processEvents()
+                except Exception:
+                    pass
                 self.assertEqual(received, ["toggle", "settings", "new", "reload", "quit"])
             finally:
                 with mock.patch.object(os, "getpid", return_value=999999):

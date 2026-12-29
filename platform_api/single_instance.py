@@ -7,20 +7,28 @@ import threading
 from .paths import APP_NAME, IS_LINUX, legacy_pid_file_path, lock_file_path
 
 
-def _read_lock_info(app_name=APP_NAME):
-    path = lock_file_path(app_name)
+def _read_lock_info_at(path):
     try:
         with open(path, encoding="utf-8") as f:
             data = json.load(f)
-        if not isinstance(data, dict):
-            return None
+        return data if isinstance(data, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def _read_lock_info(app_name=APP_NAME):
+    path = lock_file_path(app_name)
+    data = _read_lock_info_at(path)
+    if data is None:
+        return None
+    try:
         port = int(data.get("port", 0))
         token = str(data.get("token", ""))
         pid = int(data.get("pid", 0))
         if port <= 0 or not token:
             return None
         return {"port": port, "token": token, "pid": pid, "path": path}
-    except (OSError, ValueError, TypeError):
+    except (ValueError, TypeError):
         return None
 
 
@@ -31,15 +39,6 @@ def _remove_if_stale(path, expected_pid):
             os.remove(path)
     except OSError:
         pass
-
-
-def _read_lock_info_at(path):
-    try:
-        with open(path, encoding="utf-8") as f:
-            data = json.load(f)
-        return data if isinstance(data, dict) else None
-    except (OSError, ValueError):
-        return None
 
 
 def send_command(command, app_name=APP_NAME, timeout=1.0):
@@ -60,11 +59,32 @@ def send_command(command, app_name=APP_NAME, timeout=1.0):
         return False
 
 
+def _create_qt_bridge(on_command):
+    try:
+        from PySide6 import QtCore
+        app = QtCore.QCoreApplication.instance()
+        if app is None:
+            return None
+
+        class _CommandBridge(QtCore.QObject):
+            command_received = QtCore.Signal(str)
+
+            def __init__(self):
+                super().__init__()
+                self.command_received.connect(
+                    lambda cmd: on_command(cmd),
+                    QtCore.Qt.ConnectionType.QueuedConnection,
+                )
+
+        return _CommandBridge()
+    except Exception:
+        return None
+
+
 class SingleInstanceServer:
-    def __init__(self, app_name=APP_NAME, on_command=None, dispatch=None):
+    def __init__(self, app_name=APP_NAME, on_command=None):
         self.app_name = app_name
         self.on_command = on_command
-        self.dispatch = dispatch
         self.lock_path = lock_file_path(app_name)
         self.pid_path = legacy_pid_file_path(app_name)
         self.token = secrets.token_hex(16)
@@ -72,6 +92,7 @@ class SingleInstanceServer:
         self.port = 0
         self._stop_event = threading.Event()
         self._thread = None
+        self._bridge = None
 
     def start(self):
         os.makedirs(os.path.dirname(self.lock_path), exist_ok=True)
@@ -82,11 +103,14 @@ class SingleInstanceServer:
         self.sock = srv
         self.port = srv.getsockname()[1]
 
+        if self.on_command is not None:
+            self._bridge = _create_qt_bridge(self.on_command)
+
         tmp_lock = self.lock_path + ".tmp"
         payload = json.dumps({"port": self.port, "token": self.token, "pid": os.getpid()})
         with open(tmp_lock, "w", encoding="utf-8") as f:
             f.write(payload)
-        if not os.name == "nt":
+        if os.name != "nt":
             try:
                 os.chmod(tmp_lock, 0o600)
             except OSError:
@@ -104,6 +128,14 @@ class SingleInstanceServer:
         self._thread = threading.Thread(target=self._serve, daemon=True)
         self._thread.start()
         return self.port
+
+    def _dispatch_command(self, cmd):
+        if self.on_command is None:
+            return
+        if self._bridge is not None:
+            self._bridge.command_received.emit(cmd)
+        else:
+            self.on_command(cmd)
 
     def _serve(self):
         while not self._stop_event.is_set() and self.sock is not None:
@@ -130,11 +162,7 @@ class SingleInstanceServer:
                     if not cmd:
                         conn.sendall(b"err\n")
                         continue
-                    if self.on_command is not None:
-                        if self.dispatch is not None:
-                            self.dispatch(lambda c=cmd: self.on_command(c) and False)
-                        else:
-                            self.on_command(cmd)
+                    self._dispatch_command(cmd)
                     conn.sendall(b"ok\n")
                 except (OSError, ValueError, TypeError):
                     try:
@@ -153,6 +181,7 @@ class SingleInstanceServer:
         if self._thread is not None and self._thread.is_alive():
             self._thread.join(timeout=0.6)
         self._thread = None
+        self._bridge = None
         _remove_if_stale(self.lock_path, os.getpid())
         if IS_LINUX:
             try:

@@ -1,9 +1,6 @@
 from dataclasses import dataclass
 
-import gi
-
-gi.require_version("Gdk", "3.0")
-from gi.repository import Gdk
+from PySide6.QtGui import QGuiApplication
 
 from platform_api.desktop import detect_external_desktop_widgets as _platform_detect_widgets
 
@@ -43,24 +40,24 @@ def overlap_area(a, b):
 
 
 def monitor_workareas():
-    display = Gdk.Display.get_default()
-    if display is None:
+    screens = QGuiApplication.screens() if QGuiApplication.instance() is not None else []
+    if not screens:
         return [(0, Rect(0, 0, 1920, 1080))]
     out = []
-    for i in range(display.get_n_monitors()):
-        wa = display.get_monitor(i).get_workarea()
-        out.append((i, Rect(wa.x, wa.y, wa.width, wa.height)))
+    for i, scr in enumerate(screens):
+        wa = scr.availableGeometry()
+        out.append((i, Rect(wa.x(), wa.y(), wa.width(), wa.height())))
     return out or [(0, Rect(0, 0, 1920, 1080))]
 
 
 def monitor_geometries():
-    display = Gdk.Display.get_default()
-    if display is None:
+    screens = QGuiApplication.screens() if QGuiApplication.instance() is not None else []
+    if not screens:
         return [Rect(0, 0, 1920, 1080)]
     out = []
-    for i in range(display.get_n_monitors()):
-        g = display.get_monitor(i).get_geometry()
-        out.append(Rect(g.x, g.y, g.width, g.height))
+    for scr in screens:
+        g = scr.geometry()
+        out.append(Rect(g.x(), g.y(), g.width(), g.height()))
     return out or [Rect(0, 0, 1920, 1080)]
 
 
@@ -87,13 +84,12 @@ def pick_monitor_for_point(px, py):
     for idx, r in areas:
         if r.x <= px < r.x2 and r.y <= py < r.y2:
             return idx, r
-    display = Gdk.Display.get_default()
-    if display is not None:
-        prim = display.get_primary_monitor()
+    if QGuiApplication.instance() is not None:
+        prim = QGuiApplication.primaryScreen()
         if prim is not None:
-            wa = prim.get_workarea()
+            wa = prim.availableGeometry()
             for idx, r in areas:
-                if r.x == wa.x and r.y == wa.y and r.w == wa.width and r.h == wa.height:
+                if r.x == wa.x() and r.y == wa.y() and r.w == wa.width() and r.h == wa.height():
                     return idx, r
     return areas[0]
 

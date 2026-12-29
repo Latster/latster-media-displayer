@@ -1,11 +1,40 @@
 import os
-import sys
 
-import gi
-
-gi.require_version("Gtk", "3.0")
-gi.require_version("Gdk", "3.0")
-from gi.repository import Gdk, GdkPixbuf, GLib, Gtk
+from PySide6.QtCore import QEvent, QRectF, Qt, Signal
+from PySide6.QtGui import (
+    QColor,
+    QIcon,
+    QKeySequence,
+    QLinearGradient,
+    QPainter,
+    QPen,
+    QPixmap,
+)
+from PySide6.QtWidgets import (
+    QAbstractButton,
+    QAbstractSpinBox,
+    QComboBox,
+    QDialog,
+    QDialogButtonBox,
+    QFileDialog,
+    QFormLayout,
+    QFrame,
+    QGridLayout,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QListWidget,
+    QListWidgetItem,
+    QMainWindow,
+    QMessageBox,
+    QPushButton,
+    QScrollArea,
+    QSizePolicy,
+    QSpinBox,
+    QStackedWidget,
+    QVBoxLayout,
+    QWidget,
+)
 
 from media_core.config import FIT_MODES, RANGES
 from media_core.packs import PackError, has_backup, pack_slug
@@ -24,305 +53,448 @@ WAYLAND_NOTE = (
     "Wayland: the built-in shortcut only fires while an X11 window has focus. "
     "Bind `latster-media-displayer.py toggle` in your desktop keyboard settings to use it everywhere."
 )
-MODIFIER_KEYS = {
-    "Shift_L", "Shift_R", "Control_L", "Control_R", "Alt_L", "Alt_R", "Super_L", "Super_R",
-    "Meta_L", "Meta_R", "Hyper_L", "Hyper_R", "ISO_Level3_Shift", "Caps_Lock", "Num_Lock",
-}
 
 
 def logo_path():
     return asset_path("latster_logo.png", anchor_file=__file__)
 
 
-def load_logo_pixbuf(size=24):
+def load_logo_pixmap(size=24):
     path = logo_path()
     if not path:
         return None
-    try:
-        pb = GdkPixbuf.Pixbuf.new_from_file(path)
-        if pb.get_width() == size and pb.get_height() == size:
-            return pb
-        return pb.scale_simple(size, size, GdkPixbuf.InterpType.NEAREST)
-    except Exception:
+    pm = QPixmap(path)
+    if pm.isNull():
         return None
+    if pm.width() == size and pm.height() == size:
+        return pm
+    return pm.scaled(size, size, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.FastTransformation)
 
 
-def _rgba(hex_str, alpha):
-    h = hex_str.lstrip("#")
-    r, g, b = (int(h[i:i + 2], 16) for i in (0, 2, 4))
-    return f"rgba({r}, {g}, {b}, {alpha:.3f})"
-
-
-def settings_css():
-    a, b = "#e03131", "#991b1b"
-    on = "#ffffff"
-    bg = "#11141c"
-    sidebar_bg = "#0c0f15"
-    surface = "rgba(255, 255, 255, 0.05)"
-    t = "#eef2f7"
-    return f"""
-.latster-settings {{ background: {bg}; color: {t}; }}
-.latster-settings headerbar {{
-    background: {sidebar_bg};
-    border-bottom: 1px solid {_rgba(t, 0.08)};
-    box-shadow: none;
-    color: {t};
-}}
-.latster-settings .sidebar-pane {{
-    background: {sidebar_bg};
-    border-right: 1px solid {_rgba(t, 0.08)};
-    min-width: 155px;
-}}
-.latster-settings stacksidebar {{ background: transparent; border: none; }}
-.latster-settings stacksidebar list {{ background: transparent; padding: 10px 8px; }}
-.latster-settings stacksidebar row {{
+SETTINGS_QSS = """
+QMainWindow, QDialog, QWidget#settings-root {
+    background: #11141c;
+    color: #eef2f7;
+    font-size: 13px;
+}
+QWidget#topbar {
+    background: #0c0f15;
+    border-bottom: 1px solid rgba(238, 242, 247, 20);
+}
+QWidget#sidebar-pane {
+    background: #0c0f15;
+    border-right: 1px solid rgba(238, 242, 247, 20);
+    min-width: 184px;
+    max-width: 184px;
+}
+QListWidget#nav-list {
+    background: transparent;
+    border: none;
+    padding: 10px 8px;
+    outline: none;
+}
+QListWidget#nav-list::item {
     border-radius: 10px;
     padding: 10px 12px;
     margin: 2px 0;
-    color: {_rgba(t, 0.65)};
+    color: rgba(238, 242, 247, 165);
     font-weight: 600;
-}}
-.latster-settings stacksidebar row:selected {{
-    background-image: linear-gradient(135deg, {_rgba(a, 0.22)}, {_rgba(b, 0.14)});
-    color: {t};
-}}
-.latster-settings label.dim-label {{ color: {_rgba(t, 0.52)}; font-size: 11px; }}
-.latster-settings label.about-body {{ color: {_rgba(t, 0.76)}; font-size: 13px; }}
-.latster-settings label.group-title {{
-    color: {a};
+}
+QListWidget#nav-list::item:selected {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 rgba(224, 49, 49, 60), stop:1 rgba(153, 27, 27, 38));
+    color: #eef2f7;
+}
+QListWidget#nav-list::item:hover:!selected {
+    background: rgba(255, 255, 255, 14);
+}
+QScrollArea, QScrollArea > QWidget > QWidget, QWidget#page-content {
+    background: #11141c;
+    border: none;
+}
+QLabel {
+    color: #eef2f7;
+    background: transparent;
+}
+QLabel.dim-label {
+    color: rgba(238, 242, 247, 132);
+    font-size: 11px;
+}
+QLabel.about-title {
+    font-size: 20px;
+    font-weight: 800;
+    color: #eef2f7;
+}
+QLabel.about-body {
+    color: rgba(238, 242, 247, 194);
+    font-size: 13px;
+}
+QLabel.group-title {
+    color: #e03131;
     font-weight: 700;
     font-size: 11px;
     letter-spacing: 0.6px;
-    margin-top: 6px;
-}}
-.latster-settings label.wayland-note {{
-    background: rgba(255, 196, 70, 0.10);
-    border: 1px solid rgba(255, 196, 70, 0.28);
+    padding-top: 6px;
+}
+QLabel.wayland-note {
+    background: rgba(255, 196, 70, 25);
+    border: 1px solid rgba(255, 196, 70, 72);
     border-radius: 10px;
     padding: 8px 12px;
     color: #ffe08a;
     font-size: 12px;
-}}
-.latster-settings button {{
-    background: {surface};
-    border: 1px solid {_rgba(t, 0.12)};
+}
+QPushButton {
+    background: rgba(255, 255, 255, 13);
+    border: 1px solid rgba(238, 242, 247, 30);
     border-radius: 10px;
     padding: 6px 12px;
-    min-height: 0;
-    color: {t};
-    transition: all 150ms ease;
-}}
-.latster-settings button:hover {{ background: {_rgba(t, 0.11)}; border-color: {_rgba(a, 0.50)}; }}
-.latster-settings button.suggested-action {{
-    background-image: linear-gradient(135deg, {a}, {b});
+    color: #eef2f7;
+    min-height: 20px;
+}
+QPushButton:hover {
+    background: rgba(238, 242, 247, 28);
+    border-color: rgba(224, 49, 49, 128);
+}
+QPushButton:disabled {
+    color: rgba(238, 242, 247, 80);
+    border-color: rgba(238, 242, 247, 16);
+}
+QPushButton.suggested-action {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #e03131, stop:1 #991b1b);
     border: none;
-    color: {on};
+    color: #ffffff;
     font-weight: 700;
-}}
-.latster-settings button.danger-btn:hover {{
-    background: rgba(224, 49, 49, 0.20);
-    border-color: rgba(224, 49, 49, 0.65);
+}
+QPushButton.suggested-action:hover {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #f03e3e, stop:1 #b02121);
+}
+QPushButton.danger-btn:hover {
+    background: rgba(224, 49, 49, 52);
+    border-color: rgba(224, 49, 49, 166);
     color: #ff8787;
-}}
-.latster-settings entry, .latster-settings spinbutton {{
-    background: {surface};
-    border: 1px solid {_rgba(t, 0.12)};
+}
+QLineEdit, QSpinBox, QComboBox {
+    background: rgba(255, 255, 255, 13);
+    border: 1px solid rgba(238, 242, 247, 30);
     border-radius: 10px;
-    box-shadow: none;
-    color: {t};
+    padding: 4px 10px;
+    color: #eef2f7;
+    min-height: 24px;
+}
+QLineEdit:focus, QSpinBox:focus, QComboBox:focus {
+    border-color: #e03131;
+}
+QLineEdit:disabled, QSpinBox:disabled, QComboBox:disabled {
+    color: rgba(238, 242, 247, 80);
+    border-color: rgba(238, 242, 247, 16);
+}
+QSpinBox {
+    padding-right: 26px;
+}
+QSpinBox::up-button, QSpinBox::down-button {
+    subcontrol-origin: border;
+    width: 22px;
+    background: rgba(255, 255, 255, 16);
+    border-left: 1px solid rgba(238, 242, 247, 22);
+}
+QSpinBox::up-button {
+    subcontrol-position: top right;
+    border-top-right-radius: 9px;
+    border-bottom: 1px solid rgba(238, 242, 247, 18);
+}
+QSpinBox::down-button {
+    subcontrol-position: bottom right;
+    border-bottom-right-radius: 9px;
+}
+QSpinBox::up-button:hover, QSpinBox::down-button:hover {
+    background: rgba(224, 49, 49, 140);
+}
+QComboBox::drop-down {
+    subcontrol-origin: padding;
+    subcontrol-position: center right;
+    width: 24px;
+    border-left: 1px solid rgba(238, 242, 247, 22);
+}
+QComboBox QAbstractItemView {
+    background: #141822;
+    color: #eef2f7;
+    selection-background-color: rgba(224, 49, 49, 160);
+    border: 1px solid rgba(238, 242, 247, 30);
+}
+QScrollBar:vertical {
+    background: transparent;
+    width: 8px;
+    margin: 4px 2px 4px 0;
+}
+QScrollBar::handle:vertical {
+    background: rgba(238, 242, 247, 50);
+    border-radius: 4px;
     min-height: 28px;
-}}
-.latster-settings entry:focus, .latster-settings spinbutton:focus {{ border-color: {a}; }}
-.latster-settings switch {{
-    background: {_rgba(t, 0.16)};
-    border: none;
-    border-radius: 14px;
-    box-shadow: none;
-    min-height: 26px;
-    min-width: 48px;
-}}
-.latster-settings switch:checked {{ background-image: linear-gradient(135deg, {a}, {b}); }}
-.latster-settings switch slider {{
-    background: #ffffff;
-    border: none;
-    border-radius: 50%;
-    min-width: 22px;
-    min-height: 22px;
-    margin: 2px;
-    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.4);
-}}
+}
+QScrollBar::handle:vertical:hover {
+    background: rgba(224, 49, 49, 190);
+}
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical,
+QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {
+    background: transparent;
+    height: 0;
+}
+QMessageBox {
+    background: #11141c;
+    color: #eef2f7;
+}
 """
 
 
-class SettingsWindow(Gtk.Window):
+class ToggleSwitch(QAbstractButton):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setCheckable(True)
+        self.setFixedSize(46, 24)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+    def sizeHint(self):
+        return self.minimumSizeHint()
+
+    def paintEvent(self, _event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        w = float(self.width())
+        h = float(self.height())
+        r = h / 2.0
+        enabled = self.isEnabled()
+
+        if self.isChecked():
+            grad = QLinearGradient(0.0, 0.0, w, h)
+            alpha = 255 if enabled else 110
+            grad.setColorAt(0.0, QColor(224, 49, 49, alpha))
+            grad.setColorAt(1.0, QColor(153, 27, 27, alpha))
+            painter.setBrush(grad)
+            painter.setPen(Qt.PenStyle.NoPen)
+        else:
+            painter.setBrush(QColor(238, 242, 247, 46 if enabled else 22))
+            painter.setPen(QPen(QColor(238, 242, 247, 36 if enabled else 18), 1.0))
+
+        painter.drawRoundedRect(QRectF(0.5, 0.5, w - 1.0, h - 1.0), r - 0.5, r - 0.5)
+
+        knob_d = h - 6.0
+        kx = (w - knob_d - 3.0) if self.isChecked() else 3.0
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(255, 255, 255, 245 if enabled else 140))
+        painter.drawEllipse(QRectF(kx, 3.0, knob_d, knob_d))
+
+
+class SettingsWindow(QMainWindow):
+    closed = Signal()
+
     def __init__(self, app, selected_id=None):
-        super().__init__(title="Latster Media Displayer")
+        super().__init__()
         self.app = app
         self.selected_id = selected_id
         self._syncing = False
         self._capturing_hotkey = False
 
-        self.set_default_size(680, 560)
-        self.set_position(Gtk.WindowPosition.CENTER)
-        win_icon = load_logo_pixbuf(48)
-        if win_icon is not None:
-            self.set_icon(win_icon)
-            Gtk.Window.set_default_icon(win_icon)
-        self.get_style_context().add_class("latster-settings")
+        self.setWindowTitle("Latster Media Displayer")
+        self.setMinimumSize(720, 540)
+        self.resize(760, 600)
+        self.setStyleSheet(SETTINGS_QSS)
 
-        hb = Gtk.HeaderBar(show_close_button=True)
-        hb.set_custom_title(Gtk.Box())
-        title_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        title_box.set_margin_start(6)
-        hdr_logo = load_logo_pixbuf(24)
-        if hdr_logo is not None:
-            title_box.pack_start(Gtk.Image.new_from_pixbuf(hdr_logo), False, False, 0)
-        title_lbl = Gtk.Label()
-        title_lbl.set_markup("<span weight='bold'>Latster Media Displayer</span>")
-        title_box.pack_start(title_lbl, False, False, 0)
-        hb.pack_start(title_box)
+        win_pm = load_logo_pixmap(48)
+        if win_pm is not None:
+            self.setWindowIcon(QIcon(win_pm))
 
-        new_btn = Gtk.Button(label="New Display")
-        new_btn.get_style_context().add_class("suggested-action")
-        new_btn.connect("clicked", lambda *_: self.app.start_new_display_overlay())
-        hb.pack_end(new_btn)
-        self.set_titlebar(hb)
+        central = QWidget(self)
+        central.setObjectName("settings-root")
+        outer = QVBoxLayout(central)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
 
-        self.css = Gtk.CssProvider()
-        Gtk.StyleContext.add_provider_for_screen(
-            self.get_screen(), self.css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
-        )
-        self._refresh_style()
+        topbar = QWidget(central)
+        topbar.setObjectName("topbar")
+        tb_layout = QHBoxLayout(topbar)
+        tb_layout.setContentsMargins(14, 10, 14, 10)
+        tb_layout.setSpacing(8)
 
-        root = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
-        stack = Gtk.Stack()
-        stack.set_transition_type(Gtk.StackTransitionType.SLIDE_UP_DOWN)
-        stack.set_transition_duration(180)
-        stack.add_titled(self._displays_page(), "displays", "Displays")
-        stack.add_titled(self._settings_page(), "settings", "Settings")
-        stack.add_titled(self._about_page(), "about", "About Latster")
+        hdr_pm = load_logo_pixmap(24)
+        if hdr_pm is not None:
+            logo_lbl = QLabel(topbar)
+            logo_lbl.setPixmap(hdr_pm)
+            tb_layout.addWidget(logo_lbl)
 
-        side_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
-        side_box.get_style_context().add_class("sidebar-pane")
-        sidebar = Gtk.StackSidebar()
-        sidebar.set_stack(stack)
-        side_box.pack_start(sidebar, True, True, 0)
+        title_lbl = QLabel("Latster Media Displayer", topbar)
+        title_lbl.setStyleSheet("font-weight: 800; font-size: 14px;")
+        tb_layout.addWidget(title_lbl)
+        tb_layout.addStretch(1)
 
-        tips = Gtk.Label(
-            label="New Display to drag & click\nDrag edges to resize\nRight-click display for menu",
-            xalign=0,
-        )
-        tips.get_style_context().add_class("dim-label")
-        tips.set_margin_start(14)
-        tips.set_margin_end(12)
-        tips.set_margin_bottom(14)
-        side_box.pack_end(tips, False, False, 0)
+        new_btn = QPushButton("New Display", topbar)
+        new_btn.setProperty("class", "suggested-action")
+        new_btn.clicked.connect(lambda: self.app.start_new_display_overlay())
+        tb_layout.addWidget(new_btn)
 
-        root.pack_start(side_box, False, False, 0)
-        root.pack_start(stack, True, True, 0)
-        self.add(root)
+        outer.addWidget(topbar)
+
+        body = QHBoxLayout()
+        body.setContentsMargins(0, 0, 0, 0)
+        body.setSpacing(0)
+
+        side_box = QWidget(central)
+        side_box.setObjectName("sidebar-pane")
+        sv = QVBoxLayout(side_box)
+        sv.setContentsMargins(0, 0, 0, 0)
+        sv.setSpacing(0)
+
+        self.nav_list = QListWidget(side_box)
+        self.nav_list.setObjectName("nav-list")
+        for label in ("Displays", "Settings", "Theme Packs", "About Latster"):
+            self.nav_list.addItem(QListWidgetItem(label))
+        sv.addWidget(self.nav_list, 1)
+
+        tips = QLabel("New Display to drag & click\nDrag edges to resize\nRight-click display for menu", side_box)
+        tips.setProperty("class", "dim-label")
+        tips.setWordWrap(True)
+        tips.setContentsMargins(14, 6, 14, 14)
+        sv.addWidget(tips)
+
+        self.stack = QStackedWidget(central)
+        self.stack.setMinimumWidth(520)
+        self.stack.addWidget(self._displays_page())
+        self.stack.addWidget(self._settings_page())
+        self.stack.addWidget(self._packs_page())
+        self.stack.addWidget(self._about_page())
+
+        self.nav_list.currentRowChanged.connect(self.stack.setCurrentIndex)
+        self.nav_list.setCurrentRow(0)
+
+        body.addWidget(side_box)
+        body.addWidget(self.stack, 1)
+        outer.addLayout(body, 1)
+        self.setCentralWidget(central)
 
         self.sync_from_config(selected_id)
-        self.show_all()
 
-    def _refresh_style(self):
-        try:
-            self.css.load_from_data(settings_css().encode())
-        except GLib.Error as e:
-            print(f"latster-media-displayer: settings CSS error: {e.message}", file=sys.stderr)
+    def closeEvent(self, event):
+        self.closed.emit()
+        super().closeEvent(event)
 
     def _page(self, rows):
-        grid = Gtk.Grid(column_spacing=16, row_spacing=11, border_width=20)
-        for r, entry in enumerate(rows):
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+
+        content = QWidget()
+        content.setObjectName("page-content")
+        content.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        grid = QGridLayout(content)
+        grid.setContentsMargins(20, 18, 20, 20)
+        grid.setHorizontalSpacing(14)
+        grid.setVerticalSpacing(11)
+        grid.setColumnStretch(0, 1)
+
+        r = 0
+        for entry in rows:
             if isinstance(entry, str):
-                hdr = Gtk.Label(label=entry.upper(), xalign=0)
-                hdr.get_style_context().add_class("group-title")
-                grid.attach(hdr, 0, r, 2, 1)
+                hdr = QLabel(entry.upper(), content)
+                hdr.setProperty("class", "group-title")
+                grid.addWidget(hdr, r, 0, 1, 2)
+                r += 1
                 continue
             title, widget = entry[0], entry[1]
             note = entry[2] if len(entry) > 2 else None
             if title is None:
-                grid.attach(widget, 0, r, 2, 1)
+                grid.addWidget(widget, r, 0, 1, 2)
+                r += 1
                 continue
-            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
-            box.set_hexpand(True)
-            box.set_valign(Gtk.Align.CENTER)
-            lbl = Gtk.Label(label=title, xalign=0)
-            box.pack_start(lbl, False, False, 0)
+
+            left = QVBoxLayout()
+            left.setContentsMargins(0, 0, 0, 0)
+            left.setSpacing(2)
+            lbl = QLabel(title, content)
+            left.addWidget(lbl)
             if note:
-                sub = Gtk.Label(label=note, xalign=0)
-                sub.set_line_wrap(True)
-                sub.get_style_context().add_class("dim-label")
-                box.pack_start(sub, False, False, 0)
-            widget.set_halign(Gtk.Align.END)
-            widget.set_valign(Gtk.Align.CENTER)
-            grid.attach(box, 0, r, 1, 1)
-            grid.attach(widget, 1, r, 1, 1)
-        scroll = Gtk.ScrolledWindow()
-        scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        scroll.add(grid)
+                sub = QLabel(note, content)
+                sub.setWordWrap(True)
+                sub.setProperty("class", "dim-label")
+                left.addWidget(sub)
+            grid.addLayout(left, r, 0)
+            grid.addWidget(widget, r, 1, alignment=Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            r += 1
+
+        grid.setRowStretch(r, 1)
+        scroll.setWidget(content)
         return scroll
 
     def _displays_page(self):
-        sel_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        self.disp_combo = Gtk.ComboBoxText()
-        self.disp_combo.set_size_request(180, -1)
-        self.disp_combo.connect("changed", self._on_display_selected)
-        self.btn_del_disp = Gtk.Button(label="Delete")
-        self.btn_del_disp.get_style_context().add_class("danger-btn")
-        self.btn_del_disp.connect("clicked", self._on_delete_display)
-        sel_row.pack_start(self.disp_combo, False, False, 0)
-        sel_row.pack_start(self.btn_del_disp, False, False, 0)
+        sel_row = QWidget()
+        sel_l = QHBoxLayout(sel_row)
+        sel_l.setContentsMargins(0, 0, 0, 0)
+        sel_l.setSpacing(6)
+        self.disp_combo = QComboBox(sel_row)
+        self.disp_combo.setMinimumWidth(185)
+        self.disp_combo.currentIndexChanged.connect(self._on_display_selected)
+        self.btn_del_disp = QPushButton("Delete", sel_row)
+        self.btn_del_disp.setProperty("class", "danger-btn")
+        self.btn_del_disp.clicked.connect(self._on_delete_display)
+        sel_l.addWidget(self.disp_combo)
+        sel_l.addWidget(self.btn_del_disp)
 
-        self.entry_name = Gtk.Entry()
-        self.entry_name.set_width_chars(20)
-        self.entry_name.connect("activate", self._on_name_commit)
-        self.entry_name.connect("focus-out-event", lambda *_: self._on_name_commit() or False)
+        self.entry_name = QLineEdit()
+        self.entry_name.setMinimumWidth(185)
+        self.entry_name.editingFinished.connect(self._on_name_commit)
 
-        self.lbl_source = Gtk.Label(label="None", xalign=1)
-        self.lbl_source.set_ellipsize(3)
-        self.lbl_source.set_max_width_chars(26)
-        self.lbl_source.get_style_context().add_class("dim-label")
+        self.lbl_source = QLabel("None")
+        self.lbl_source.setProperty("class", "dim-label")
+        self.lbl_source.setMaximumWidth(280)
+        self.lbl_source.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
 
-        src_btns = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        self.btn_pick_file = Gtk.Button(label="Attach Image / GIF…")
-        self.btn_pick_file.get_style_context().add_class("suggested-action")
-        self.btn_pick_file.connect("clicked", self._on_pick_file)
-        self.btn_pick_folder = Gtk.Button(label="Attach Folder…")
-        self.btn_pick_folder.connect("clicked", self._on_pick_folder)
-        self.btn_clear_media = Gtk.Button(label="Clear")
-        self.btn_clear_media.connect("clicked", self._on_clear_media)
-        src_btns.pack_start(self.btn_pick_file, False, False, 0)
-        src_btns.pack_start(self.btn_pick_folder, False, False, 0)
-        src_btns.pack_start(self.btn_clear_media, False, False, 0)
+        src_btns = QWidget()
+        sb_l = QHBoxLayout(src_btns)
+        sb_l.setContentsMargins(0, 0, 0, 0)
+        sb_l.setSpacing(6)
+        self.btn_pick_file = QPushButton("Attach Image / GIF…", src_btns)
+        self.btn_pick_file.setProperty("class", "suggested-action")
+        self.btn_pick_file.clicked.connect(self._on_pick_file)
+        self.btn_pick_folder = QPushButton("Attach Folder…", src_btns)
+        self.btn_pick_folder.clicked.connect(self._on_pick_folder)
+        self.btn_clear_media = QPushButton("Clear", src_btns)
+        self.btn_clear_media.clicked.connect(self._on_clear_media)
+        sb_l.addWidget(self.btn_pick_file)
+        sb_l.addWidget(self.btn_pick_folder)
+        sb_l.addWidget(self.btn_clear_media)
 
-        self.combo_fit = Gtk.ComboBoxText()
+        self.combo_fit = QComboBox()
+        self.combo_fit.setMaximumWidth(270)
         for ident, label in FIT_OPTIONS:
-            self.combo_fit.append(ident, label)
-        self.combo_fit.connect("changed", self._on_fit_changed)
+            self.combo_fit.addItem(label, ident)
+        self.combo_fit.currentIndexChanged.connect(self._on_fit_changed)
 
         self.spin_radius = self._spin_for_display("corner_radius", 1)
 
-        rate_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        self.spin_mins = Gtk.SpinButton.new_with_range(*RANGES["interval_minutes"], 1)
-        self.spin_mins.set_numeric(True)
-        self.spin_mins.connect("value-changed", self._on_rate_changed)
-        self.spin_secs = Gtk.SpinButton.new_with_range(*RANGES["interval_seconds"], 1)
-        self.spin_secs.set_numeric(True)
-        self.spin_secs.connect("value-changed", self._on_rate_changed)
-        rate_box.pack_start(self.spin_mins, False, False, 0)
-        rate_box.pack_start(Gtk.Label(label="min"), False, False, 0)
-        rate_box.pack_start(self.spin_secs, False, False, 0)
-        rate_box.pack_start(Gtk.Label(label="sec"), False, False, 0)
-        self.rate_box = rate_box
+        rate_box = QWidget()
+        rb_l = QHBoxLayout(rate_box)
+        rb_l.setContentsMargins(0, 0, 0, 0)
+        rb_l.setSpacing(6)
+        self.spin_mins = QSpinBox(rate_box)
+        self.spin_mins.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.PlusMinus)
+        self.spin_mins.setRange(*RANGES["interval_minutes"])
+        self.spin_mins.valueChanged.connect(self._on_rate_changed)
+        self.spin_secs = QSpinBox(rate_box)
+        self.spin_secs.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.PlusMinus)
+        self.spin_secs.setRange(*RANGES["interval_seconds"])
+        self.spin_secs.valueChanged.connect(self._on_rate_changed)
+        rb_l.addWidget(self.spin_mins)
+        rb_l.addWidget(QLabel("min", rate_box))
+        rb_l.addWidget(self.spin_secs)
+        rb_l.addWidget(QLabel("sec", rate_box))
 
         self.spin_w = self._spin_for_display("width", 10)
         self.spin_h = self._spin_for_display("height", 10)
 
-        self.sw_locked = Gtk.Switch()
-        self.sw_locked.connect("notify::active", lambda sw, _p: self._push_disp("locked", sw.get_active()))
-        self.sw_visible = Gtk.Switch()
-        self.sw_visible.connect("notify::active", lambda sw, _p: self._push_disp("visible", sw.get_active()))
+        self.sw_locked = ToggleSwitch()
+        self.sw_locked.toggled.connect(lambda checked: self._push_disp("locked", checked))
+        self.sw_visible = ToggleSwitch()
+        self.sw_visible.toggled.connect(lambda checked: self._push_disp("visible", checked))
 
         self._disp_controls = [
             self.btn_del_disp,
@@ -338,12 +510,9 @@ class SettingsWindow(Gtk.Window):
             self.sw_visible,
         ]
 
-        self.empty_banner = Gtk.Label(
-            label="No displays yet. Click 'New Display' above to drag and create one on your desktop.",
-            xalign=0,
-        )
-        self.empty_banner.set_line_wrap(True)
-        self.empty_banner.get_style_context().add_class("dim-label")
+        self.empty_banner = QLabel("No displays yet. Click 'New Display' above to drag and create one on your desktop.")
+        self.empty_banner.setWordWrap(True)
+        self.empty_banner.setProperty("class", "dim-label")
 
         return self._page([
             (None, self.empty_banner),
@@ -353,7 +522,7 @@ class SettingsWindow(Gtk.Window):
             "Attached Media",
             ("Current source", self.lbl_source),
             ("Choose media", src_btns),
-            ("Folder change rate", self.rate_box, "Cycles first to last in folder (minutes + seconds)"),
+            ("Folder change rate", rate_box, "Cycles first to last in folder (minutes + seconds)"),
             "Shape & Approach",
             ("Image fit mode", self.combo_fit),
             ("Corner radius (px)", self.spin_radius, "Rounds edges while keeping a 4-sided shape"),
@@ -365,51 +534,45 @@ class SettingsWindow(Gtk.Window):
         ])
 
     def _settings_page(self):
-        self.sw_autostart = Gtk.Switch()
-        self.sw_autostart.connect("notify::active", self._on_autostart_toggled)
+        self.sw_autostart = ToggleSwitch()
+        self.sw_autostart.toggled.connect(self._on_autostart_toggled)
 
-        self.sw_pause_obscured = Gtk.Switch()
-        self.sw_pause_obscured.connect(
-            "notify::active", lambda sw, _p: self._push_global("pause_when_obscured", sw.get_active())
-        )
+        self.sw_pause_obscured = ToggleSwitch()
+        self.sw_pause_obscured.toggled.connect(lambda checked: self._push_global("pause_when_obscured", checked))
 
-        self.combo_def_fit = Gtk.ComboBoxText()
+        self.combo_def_fit = QComboBox()
+        self.combo_def_fit.setMaximumWidth(270)
         for ident, label in FIT_OPTIONS:
-            self.combo_def_fit.append(ident, label)
-        self.combo_def_fit.connect(
-            "changed",
-            lambda c: self._push_global("default_fit_mode", c.get_active_id()) if c.get_active_id() else None,
+            self.combo_def_fit.addItem(label, ident)
+        self.combo_def_fit.currentIndexChanged.connect(
+            lambda _i: self._push_global("default_fit_mode", self.combo_def_fit.currentData())
         )
 
-        self.spin_def_radius = Gtk.SpinButton.new_with_range(*RANGES["corner_radius"], 1)
-        self.spin_def_radius.set_numeric(True)
-        self.spin_def_radius.connect(
-            "value-changed", lambda sp: self._push_global("default_corner_radius", sp.get_value_as_int())
+        self.spin_def_radius = QSpinBox()
+        self.spin_def_radius.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.PlusMinus)
+        self.spin_def_radius.setRange(*RANGES["corner_radius"])
+        self.spin_def_radius.valueChanged.connect(
+            lambda val: self._push_global("default_corner_radius", int(val))
         )
 
-        def_rate_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        self.spin_def_mins = Gtk.SpinButton.new_with_range(*RANGES["interval_minutes"], 1)
-        self.spin_def_mins.set_numeric(True)
-        self.spin_def_mins.connect("value-changed", self._on_def_rate_changed)
-        self.spin_def_secs = Gtk.SpinButton.new_with_range(*RANGES["interval_seconds"], 1)
-        self.spin_def_secs.set_numeric(True)
-        self.spin_def_secs.connect("value-changed", self._on_def_rate_changed)
-        def_rate_box.pack_start(self.spin_def_mins, False, False, 0)
-        def_rate_box.pack_start(Gtk.Label(label="min"), False, False, 0)
-        def_rate_box.pack_start(self.spin_def_secs, False, False, 0)
-        def_rate_box.pack_start(Gtk.Label(label="sec"), False, False, 0)
+        def_rate_box = QWidget()
+        dr_l = QHBoxLayout(def_rate_box)
+        dr_l.setContentsMargins(0, 0, 0, 0)
+        dr_l.setSpacing(6)
+        self.spin_def_mins = QSpinBox(def_rate_box)
+        self.spin_def_mins.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.PlusMinus)
+        self.spin_def_mins.setRange(*RANGES["interval_minutes"])
+        self.spin_def_mins.valueChanged.connect(self._on_def_rate_changed)
+        self.spin_def_secs = QSpinBox(def_rate_box)
+        self.spin_def_secs.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.PlusMinus)
+        self.spin_def_secs.setRange(*RANGES["interval_seconds"])
+        self.spin_def_secs.valueChanged.connect(self._on_def_rate_changed)
+        dr_l.addWidget(self.spin_def_mins)
+        dr_l.addWidget(QLabel("min", def_rate_box))
+        dr_l.addWidget(self.spin_def_secs)
+        dr_l.addWidget(QLabel("sec", def_rate_box))
 
-        pack_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        self.btn_export_pack = Gtk.Button(label="Export .latster Pack…")
-        self.btn_export_pack.get_style_context().add_class("suggested-action")
-        self.btn_export_pack.connect("clicked", self._on_export_pack)
-        self.btn_import_pack = Gtk.Button(label="Import .latster Pack…")
-        self.btn_import_pack.connect("clicked", self._on_import_pack)
-        self.btn_revert_pack = Gtk.Button(label="Revert Last Pack")
-        self.btn_revert_pack.connect("clicked", self._on_revert_pack)
-        pack_box.pack_start(self.btn_export_pack, False, False, 0)
-        pack_box.pack_start(self.btn_import_pack, False, False, 0)
-        pack_box.pack_start(self.btn_revert_pack, False, False, 0)
+        hotkey_row = self._hotkey_row()
 
         return self._page([
             "Startup & Performance",
@@ -419,68 +582,97 @@ class SettingsWindow(Gtk.Window):
             ("Default fit mode", self.combo_def_fit),
             ("Default corner radius (px)", self.spin_def_radius),
             ("Default folder rate", def_rate_box),
-            "Theme Packs",
-            ("Share or apply .latster packs", pack_box, "Export displays and media, or import a shared pack"),
             "Shortcut",
-            ("Global shortcut", self._hotkey_row(), "Show / hide all displays"),
+            ("Global shortcut", hotkey_row, "Show / hide all displays"),
             (None, self.hotkey_note),
             *([(None, self.wayland_note)] if WAYLAND else []),
         ])
 
+    def _packs_page(self):
+        pack_intro = QLabel("Export displays and media into a shareable pack, or import a .latster pack.")
+        pack_intro.setWordWrap(True)
+        pack_intro.setProperty("class", "dim-label")
+
+        pack_box = QWidget()
+        pb_l = QHBoxLayout(pack_box)
+        pb_l.setContentsMargins(0, 0, 0, 0)
+        pb_l.setSpacing(8)
+        self.btn_export_pack = QPushButton("Export .latster Pack…", pack_box)
+        self.btn_export_pack.setProperty("class", "suggested-action")
+        self.btn_export_pack.clicked.connect(self._on_export_pack)
+        self.btn_import_pack = QPushButton("Import .latster Pack…", pack_box)
+        self.btn_import_pack.clicked.connect(self._on_import_pack)
+        self.btn_revert_pack = QPushButton("Revert Last Pack", pack_box)
+        self.btn_revert_pack.clicked.connect(self._on_revert_pack)
+        pb_l.addWidget(self.btn_export_pack)
+        pb_l.addWidget(self.btn_import_pack)
+        pb_l.addWidget(self.btn_revert_pack)
+        pb_l.addStretch(1)
+
+        return self._page([
+            "Theme Packs",
+            (None, pack_intro),
+            (None, pack_box),
+        ])
+
     def _about_page(self):
-        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14, border_width=28)
-        outer.set_valign(Gtk.Align.CENTER)
-        outer.set_halign(Gtk.Align.CENTER)
+        container = QWidget()
+        container.setObjectName("page-content")
+        outer = QVBoxLayout(container)
+        outer.setContentsMargins(28, 28, 28, 28)
+        outer.setSpacing(14)
+        outer.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
-        about_pb = load_logo_pixbuf(84)
-        if about_pb is not None:
-            logo = Gtk.Image.new_from_pixbuf(about_pb)
-            logo.set_halign(Gtk.Align.CENTER)
-            outer.pack_start(logo, False, False, 0)
+        about_pm = load_logo_pixmap(84)
+        if about_pm is not None:
+            logo = QLabel(container)
+            logo.setPixmap(about_pm)
+            logo.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            outer.addWidget(logo)
 
-        title = Gtk.Label()
-        title.set_markup("<span size='x-large' weight='bold'>Latster Desktop Series</span>")
-        title.set_halign(Gtk.Align.CENTER)
+        title = QLabel("Latster Desktop Series", container)
+        title.setProperty("class", "about-title")
+        title.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
-        body = Gtk.Label(
-            label=(
-                "The Latster Desktop Series is a collection of customization apps "
-                "built by someone who got tired of trying to find good ones."
-            )
+        body = QLabel(
+            "The Latster Desktop Series is a collection of customization apps "
+            "built by someone who got tired of trying to find good ones.",
+            container,
         )
-        body.set_justify(Gtk.Justification.CENTER)
-        body.set_line_wrap(True)
-        body.set_max_width_chars(44)
-        body.get_style_context().add_class("about-body")
+        body.setProperty("class", "about-body")
+        body.setWordWrap(True)
+        body.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        body.setFixedWidth(400)
+        body.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.MinimumExpanding)
 
-        outer.pack_start(title, False, False, 0)
-        outer.pack_start(body, False, False, 0)
+        more_lbl = QLabel("MORE FROM LATSTER", container)
+        more_lbl.setProperty("class", "group-title")
+        more_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
-        more_lbl = Gtk.Label(label="MORE FROM LATSTER")
-        more_lbl.get_style_context().add_class("group-title")
-        more_lbl.set_halign(Gtk.Align.CENTER)
-        more_lbl.set_margin_top(10)
+        link_btn = QPushButton("Latster Music Widget on GitHub →", container)
+        link_btn.setToolTip("https://github.com/Latster/latster-music-widget")
+        link_btn.clicked.connect(lambda: open_url(self, "https://github.com/Latster/latster-music-widget"))
 
-        link_btn = Gtk.Button(label="Latster Music Widget on GitHub →")
-        link_btn.set_halign(Gtk.Align.CENTER)
-        link_btn.set_tooltip_text("https://github.com/Latster/latster-music-widget")
-        link_btn.connect(
-            "clicked",
-            lambda *_: self._open_url("https://github.com/Latster/latster-music-widget"),
-        )
+        outer.addWidget(title)
+        outer.addWidget(body, alignment=Qt.AlignmentFlag.AlignHCenter)
+        outer.addSpacing(8)
+        outer.addWidget(more_lbl)
+        outer.addWidget(link_btn, alignment=Qt.AlignmentFlag.AlignCenter)
 
-        outer.pack_start(more_lbl, False, False, 0)
-        outer.pack_start(link_btn, False, False, 0)
-        return outer
-
-    def _open_url(self, url):
-        open_url(self, url)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setWidget(container)
+        return scroll
 
     def _spin_for_display(self, key, step=1):
         lo, hi = RANGES[key]
-        w = Gtk.SpinButton.new_with_range(lo, hi, step)
-        w.set_numeric(True)
-        w.connect("value-changed", lambda sp: self._push_disp(key, sp.get_value_as_int()))
+        w = QSpinBox()
+        w.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.PlusMinus)
+        w.setRange(lo, hi)
+        w.setSingleStep(step)
+        w.valueChanged.connect(lambda val: self._push_disp(key, int(val)))
         return w
 
     def _current_display(self):
@@ -505,148 +697,121 @@ class SettingsWindow(Gtk.Window):
             return
         self.app.update_global({key: value})
 
-    def _on_display_selected(self, combo):
+    def _on_display_selected(self, _index):
         if self._syncing:
             return
-        ident = combo.get_active_id()
+        ident = self.disp_combo.currentData()
         if ident:
             self.selected_id = ident
             self.sync_from_config(ident)
 
-    def _on_delete_display(self, *_):
+    def _on_delete_display(self):
         d = self._current_display()
         if d is not None:
             self.app.remove_display(d["id"])
 
-    def _on_name_commit(self, *_):
+    def _on_name_commit(self):
         if self._syncing:
             return
         d = self._current_display()
         if d is None:
             return
-        txt = self.entry_name.get_text().strip()
+        txt = self.entry_name.text().strip()
         if txt:
             self.app.update_display(d["id"], {"name": txt})
 
-    def _on_pick_file(self, *_):
+    def _on_pick_file(self):
         d = self._current_display()
         if d is not None:
             self.app.pick_file_for_display(d["id"], parent=self)
 
-    def _on_pick_folder(self, *_):
+    def _on_pick_folder(self):
         d = self._current_display()
         if d is not None:
             self.app.pick_folder_for_display(d["id"], parent=self)
 
-    def _on_clear_media(self, *_):
+    def _on_clear_media(self):
         d = self._current_display()
         if d is not None:
             self.app.update_display(d["id"], {"source_type": "none", "source_path": ""}, reload_media_needed=True)
 
-    def _on_fit_changed(self, combo):
+    def _on_fit_changed(self, _index):
         if self._syncing:
             return
-        ident = combo.get_active_id()
+        ident = self.combo_fit.currentData()
         if ident in FIT_MODES:
             self._push_disp("fit_mode", ident)
 
-    def _on_rate_changed(self, *_):
+    def _on_rate_changed(self, _val):
         if self._syncing:
             return
         d = self._current_display()
         if d is None:
             return
-        mins = self.spin_mins.get_value_as_int()
-        secs = self.spin_secs.get_value_as_int()
+        mins = self.spin_mins.value()
+        secs = self.spin_secs.value()
         if mins == 0 and secs == 0:
             secs = 5
             self._syncing = True
-            self.spin_secs.set_value(secs)
+            self.spin_secs.setValue(secs)
             self._syncing = False
         self.app.update_display(d["id"], {"interval_minutes": mins, "interval_seconds": secs})
 
-    def _on_def_rate_changed(self, *_):
+    def _on_def_rate_changed(self, _val):
         if self._syncing:
             return
-        mins = self.spin_def_mins.get_value_as_int()
-        secs = self.spin_def_secs.get_value_as_int()
+        mins = self.spin_def_mins.value()
+        secs = self.spin_def_secs.value()
         if mins == 0 and secs == 0:
             secs = 5
             self._syncing = True
-            self.spin_def_secs.set_value(secs)
+            self.spin_def_secs.setValue(secs)
             self._syncing = False
         self.app.update_global({"default_interval_minutes": mins, "default_interval_seconds": secs})
 
-    def _show_message(self, title, body, msg_type=Gtk.MessageType.INFO):
-        dlg = Gtk.MessageDialog(
-            transient_for=self,
-            flags=Gtk.DialogFlags.MODAL,
-            message_type=msg_type,
-            buttons=Gtk.ButtonsType.OK,
-            text=title,
+    def _show_message(self, title, body, is_error=False):
+        if is_error:
+            QMessageBox.critical(self, title, body)
+        else:
+            QMessageBox.information(self, title, body)
+
+    def _on_export_pack(self):
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Export .latster Pack")
+        dlg.setModal(True)
+        layout = QVBoxLayout(dlg)
+        form = QFormLayout()
+        entry_name = QLineEdit("Latster Media Pack", dlg)
+        entry_author = QLineEdit(os.environ.get("USER") or os.environ.get("USERNAME") or "", dlg)
+        form.addRow("Pack name", entry_name)
+        form.addRow("Author", entry_author)
+        layout.addLayout(form)
+
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel,
+            dlg,
         )
-        dlg.format_secondary_text(body)
-        dlg.run()
-        dlg.destroy()
+        buttons.button(QDialogButtonBox.StandardButton.Ok).setText("Choose Save File…")
+        buttons.accepted.connect(dlg.accept)
+        buttons.rejected.connect(dlg.reject)
+        layout.addWidget(buttons)
 
-    def _on_export_pack(self, *_):
-        dlg = Gtk.Dialog(title="Export .latster Pack", transient_for=self, flags=Gtk.DialogFlags.MODAL)
-        dlg.add_buttons(
-            Gtk.STOCK_CANCEL, Gtk.ResponseType.CANCEL,
-            "Choose Save File…", Gtk.ResponseType.OK,
-        )
-        dlg.set_default_response(Gtk.ResponseType.OK)
-        box = dlg.get_content_area()
-        box.set_border_width(14)
-        box.set_spacing(10)
-
-        grid = Gtk.Grid(column_spacing=12, row_spacing=10)
-        lbl_name = Gtk.Label(label="Pack name", xalign=0)
-        entry_name = Gtk.Entry()
-        entry_name.set_text("Latster Media Pack")
-        entry_name.set_activates_default(True)
-
-        lbl_author = Gtk.Label(label="Author", xalign=0)
-        entry_author = Gtk.Entry()
-        entry_author.set_text(os.environ.get("USER", ""))
-        entry_author.set_activates_default(True)
-
-        grid.attach(lbl_name, 0, 0, 1, 1)
-        grid.attach(entry_name, 1, 0, 1, 1)
-        grid.attach(lbl_author, 0, 1, 1, 1)
-        grid.attach(entry_author, 1, 1, 1, 1)
-        box.add(grid)
-        dlg.show_all()
-
-        resp = dlg.run()
-        pack_name = entry_name.get_text().strip()
-        author = entry_author.get_text().strip()
-        dlg.destroy()
-        if resp != Gtk.ResponseType.OK:
+        if dlg.exec() != QDialog.DialogCode.Accepted:
             return
+
+        pack_name = entry_name.text().strip()
+        author = entry_author.text().strip()
         if not pack_name:
-            self._show_message("Export failed", "Pack name cannot be empty.", Gtk.MessageType.ERROR)
+            self._show_message("Export failed", "Pack name cannot be empty.", is_error=True)
             return
 
-        chooser = Gtk.FileChooserDialog(
-            title="Save .latster Pack",
-            parent=self,
-            action=Gtk.FileChooserAction.SAVE,
+        default_name = f"{pack_slug(pack_name)}.latster"
+        save_path, _ = QFileDialog.getSaveFileName(
+            self,
+            "Save .latster Pack",
+            default_name,
+            "Latster Theme Packs (*.latster)",
         )
-        chooser.add_buttons(
-            Gtk.STOCK_CANCEL, Gtk.ResponseType.CANCEL,
-            Gtk.STOCK_SAVE, Gtk.ResponseType.OK,
-        )
-        chooser.set_do_overwrite_confirmation(True)
-        chooser.set_current_name(f"{pack_slug(pack_name)}.latster")
-        flt = Gtk.FileFilter()
-        flt.set_name("Latster Theme Packs (*.latster)")
-        flt.add_pattern("*.latster")
-        chooser.add_filter(flt)
-
-        cresp = chooser.run()
-        save_path = chooser.get_filename() if cresp == Gtk.ResponseType.OK else None
-        chooser.destroy()
         if not save_path:
             return
         if not save_path.lower().endswith(".latster"):
@@ -655,7 +820,7 @@ class SettingsWindow(Gtk.Window):
         try:
             written, warnings = self.app.export_pack(save_path, pack_name, author)
         except PackError as exc:
-            self._show_message("Export failed", str(exc), Gtk.MessageType.ERROR)
+            self._show_message("Export failed", str(exc), is_error=True)
             return
 
         msg = f"Saved pack to:\n{written}"
@@ -663,36 +828,19 @@ class SettingsWindow(Gtk.Window):
             msg += "\n\nSkipped missing media:\n" + "\n".join(f"- {w}" for w in warnings)
         self._show_message("Pack exported", msg)
 
-    def _on_import_pack(self, *_):
-        chooser = Gtk.FileChooserDialog(
-            title="Import .latster Pack",
-            parent=self,
-            action=Gtk.FileChooserAction.OPEN,
+    def _on_import_pack(self):
+        chosen, _ = QFileDialog.getOpenFileName(
+            self,
+            "Import .latster Pack",
+            "",
+            "Latster Theme Packs (*.latster *.zip);;All Files (*)",
         )
-        chooser.add_buttons(
-            Gtk.STOCK_CANCEL, Gtk.ResponseType.CANCEL,
-            Gtk.STOCK_OPEN, Gtk.ResponseType.OK,
-        )
-        pack_flt = Gtk.FileFilter()
-        pack_flt.set_name("Latster Theme Packs (*.latster, *.zip)")
-        pack_flt.add_pattern("*.latster")
-        pack_flt.add_pattern("*.zip")
-        chooser.add_filter(pack_flt)
-        all_flt = Gtk.FileFilter()
-        all_flt.set_name("All Files")
-        all_flt.add_pattern("*")
-        chooser.add_filter(all_flt)
-
-        resp = chooser.run()
-        chosen = chooser.get_filename() if resp == Gtk.ResponseType.OK else None
-        chooser.destroy()
         if not chosen:
             return
-
         try:
             res = self.app.import_pack(chosen)
         except PackError as exc:
-            self._show_message("Import failed", str(exc), Gtk.MessageType.ERROR)
+            self._show_message("Import failed", str(exc), is_error=True)
             return
 
         manifest = res["manifest"]
@@ -701,81 +849,105 @@ class SettingsWindow(Gtk.Window):
         by_txt = f" by {author}" if author else ""
         self._show_message("Pack imported", f"Applied '{pname}'{by_txt}.")
 
-    def _on_revert_pack(self, *_):
+    def _on_revert_pack(self):
         try:
             self.app.revert_last_pack()
         except PackError as exc:
-            self._show_message("Revert failed", str(exc), Gtk.MessageType.ERROR)
+            self._show_message("Revert failed", str(exc), is_error=True)
             return
         self._show_message("Pack reverted", "Restored the previous display configuration.")
 
-    def _on_autostart_toggled(self, sw, _p):
+    def _on_autostart_toggled(self, checked):
         if self._syncing:
             return
-        self.app.set_autostart_enabled(sw.get_active())
+        self.app.set_autostart_enabled(checked)
 
     def _hotkey_row(self):
-        box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        self.hotkey_btn = Gtk.Button(label="Click to set…")
-        self.hotkey_btn.set_size_request(170, -1)
-        self.hotkey_btn.connect("clicked", self.begin_hotkey_capture)
-        self.hotkey_btn.connect("key-press-event", self.on_hotkey_key)
-        self.hotkey_btn.connect("focus-out-event", lambda *_: self.end_hotkey_capture() or False)
-        clear = Gtk.Button(label="Clear")
-        clear.connect("clicked", self.on_clear_hotkey)
-        box.pack_start(self.hotkey_btn, False, False, 0)
-        box.pack_start(clear, False, False, 0)
-        self.hotkey_note = Gtk.Label(xalign=0, hexpand=True)
-        self.hotkey_note.set_line_wrap(True)
-        self.hotkey_note.get_style_context().add_class("dim-label")
-        self.wayland_note = Gtk.Label(xalign=0, hexpand=True)
-        self.wayland_note.set_line_wrap(True)
-        self.wayland_note.get_style_context().add_class("wayland-note")
-        self.wayland_note.set_text(WAYLAND_NOTE)
+        box = QWidget()
+        hl = QHBoxLayout(box)
+        hl.setContentsMargins(0, 0, 0, 0)
+        hl.setSpacing(6)
+        self.hotkey_btn = QPushButton("Off (click to set)", box)
+        self.hotkey_btn.setMinimumWidth(170)
+        self.hotkey_btn.clicked.connect(self.begin_hotkey_capture)
+        self.hotkey_btn.installEventFilter(self)
+        clear = QPushButton("Clear", box)
+        clear.clicked.connect(self.on_clear_hotkey)
+        hl.addWidget(self.hotkey_btn)
+        hl.addWidget(clear)
+
+        self.hotkey_note = QLabel()
+        self.hotkey_note.setWordWrap(True)
+        self.hotkey_note.setProperty("class", "dim-label")
+        self.wayland_note = QLabel(WAYLAND_NOTE)
+        self.wayland_note.setWordWrap(True)
+        self.wayland_note.setProperty("class", "wayland-note")
         return box
 
-    def begin_hotkey_capture(self, *_):
+    def eventFilter(self, obj, event):
+        if obj is self.hotkey_btn and self._capturing_hotkey:
+            if event.type() == QEvent.Type.KeyPress:
+                return self._handle_hotkey_keypress(event)
+            if event.type() == QEvent.Type.FocusOut:
+                self.end_hotkey_capture()
+        return super().eventFilter(obj, event)
+
+    def begin_hotkey_capture(self):
         if self._capturing_hotkey:
             return
         self._capturing_hotkey = True
         self.app.suspend_hotkey()
-        self.hotkey_btn.set_label("Press keys… (Esc cancels)")
-        self.hotkey_btn.get_style_context().add_class("suggested-action")
-        self.hotkey_btn.grab_focus()
+        self.hotkey_btn.setText("Press keys… (Esc cancels)")
+        self.hotkey_btn.setProperty("class", "suggested-action")
+        self.hotkey_btn.style().unpolish(self.hotkey_btn)
+        self.hotkey_btn.style().polish(self.hotkey_btn)
+        self.hotkey_btn.setFocus()
 
     def end_hotkey_capture(self, restore_binding=True):
         if not self._capturing_hotkey:
             return
         self._capturing_hotkey = False
-        self.hotkey_btn.get_style_context().remove_class("suggested-action")
+        self.hotkey_btn.setProperty("class", "")
+        self.hotkey_btn.style().unpolish(self.hotkey_btn)
+        self.hotkey_btn.style().polish(self.hotkey_btn)
         if restore_binding:
             self.app.apply_hotkey()
         self.refresh_hotkey_ui()
 
-    def on_hotkey_key(self, _w, event):
-        if not self._capturing_hotkey:
-            return False
-        name = Gdk.keyval_name(event.keyval)
-        if not name or name in MODIFIER_KEYS:
+    def _handle_hotkey_keypress(self, event):
+        key = event.key()
+        if key in (
+            Qt.Key.Key_Shift,
+            Qt.Key.Key_Control,
+            Qt.Key.Key_Alt,
+            Qt.Key.Key_Meta,
+            Qt.Key.Key_AltGr,
+            Qt.Key.Key_CapsLock,
+            Qt.Key.Key_NumLock,
+        ):
             return True
-        if name == "Escape":
+        if key == Qt.Key.Key_Escape:
             self.end_hotkey_capture()
             return True
-        if name == "BackSpace" and not (event.state & Gdk.ModifierType.MODIFIER_MASK):
+        mods = event.modifiers()
+        if key == Qt.Key.Key_Backspace and mods == Qt.KeyboardModifier.NoModifier:
             self.on_clear_hotkey()
             return True
-        mods = event.state & Gtk.accelerator_get_default_mod_mask()
-        accel = Gtk.accelerator_name(event.keyval, mods)
+        seq = QKeySequence(mods.value | key).toString(QKeySequence.SequenceFormat.PortableText)
         self._capturing_hotkey = False
-        self.hotkey_btn.get_style_context().remove_class("suggested-action")
-        self.app.update_global({"hotkey": accel})
+        self.hotkey_btn.setProperty("class", "")
+        self.hotkey_btn.style().unpolish(self.hotkey_btn)
+        self.hotkey_btn.style().polish(self.hotkey_btn)
+        self.app.update_global({"hotkey": seq})
         self.app.apply_hotkey()
         self.refresh_hotkey_ui()
         return True
 
-    def on_clear_hotkey(self, *_):
+    def on_clear_hotkey(self):
         self._capturing_hotkey = False
-        self.hotkey_btn.get_style_context().remove_class("suggested-action")
+        self.hotkey_btn.setProperty("class", "")
+        self.hotkey_btn.style().unpolish(self.hotkey_btn)
+        self.hotkey_btn.style().polish(self.hotkey_btn)
         self.app.update_global({"hotkey": ""})
         self.app.apply_hotkey()
         self.refresh_hotkey_ui()
@@ -784,20 +956,14 @@ class SettingsWindow(Gtk.Window):
         if self._capturing_hotkey:
             return
         key = self.app.cfg.get("hotkey", "")
-        if key:
-            keyval, mods = Gtk.accelerator_parse(key)
-            label = Gtk.accelerator_get_label(keyval, mods) if keyval else key
-        else:
-            label = "Off (click to set)"
-        self.hotkey_btn.set_label(label)
+        self.hotkey_btn.setText(key if key else "Off (click to set)")
         notes = {
             "off": "Click and press a shortcut (for example Ctrl+Alt+D). Backspace clears it.",
             "ok": "Active: press this combination anytime to show or hide all displays.",
             "failed": "Could not register that shortcut (another app probably uses it).",
-            "missing": "Install gir1.2-keybinder-3.0 for built-in shortcuts, then restart.",
             "unsupported": "Global shortcuts are not available on this platform.",
         }
-        self.hotkey_note.set_text(notes.get(self.app.hotkey_status, ""))
+        self.hotkey_note.setText(notes.get(self.app.hotkey_status, ""))
 
     def sync_from_config(self, focus_id=None):
         if focus_id:
@@ -805,52 +971,60 @@ class SettingsWindow(Gtk.Window):
         self._syncing = True
         try:
             displays = self.app.cfg.get("displays", [])
-            self.disp_combo.remove_all()
+            self.disp_combo.clear()
             for d in displays:
-                self.disp_combo.append(d["id"], f"{d['name']} ({d['width']}×{d['height']})")
+                self.disp_combo.addItem(f"{d['name']} ({d['width']}×{d['height']})", d["id"])
 
             has_disp = len(displays) > 0
-            self.empty_banner.set_visible(not has_disp)
+            self.empty_banner.setVisible(not has_disp)
             for w in self._disp_controls:
-                w.set_sensitive(has_disp)
+                w.setEnabled(has_disp)
 
             cur = self._current_display()
             if cur is not None:
                 self.selected_id = cur["id"]
-                self.disp_combo.set_active_id(cur["id"])
-                self.entry_name.set_text(cur["name"])
+                idx = self.disp_combo.findData(cur["id"])
+                if idx >= 0:
+                    self.disp_combo.setCurrentIndex(idx)
+                self.entry_name.setText(cur["name"])
                 if cur["source_type"] == "none" or not cur["source_path"]:
-                    self.lbl_source.set_text("None attached")
-                    self.lbl_source.set_tooltip_text("")
+                    self.lbl_source.setText("None attached")
+                    self.lbl_source.setToolTip("")
                 else:
                     tag = "Folder" if cur["source_type"] == "folder" else "File"
-                    self.lbl_source.set_text(f"{tag}: {os.path.basename(cur['source_path'])}")
-                    self.lbl_source.set_tooltip_text(cur["source_path"])
-                self.combo_fit.set_active_id(cur["fit_mode"])
-                self.spin_radius.set_value(cur["corner_radius"])
-                self.spin_mins.set_value(cur["interval_minutes"])
-                self.spin_secs.set_value(cur["interval_seconds"])
+                    fm = self.lbl_source.fontMetrics()
+                    elided = fm.elidedText(f"{tag}: {os.path.basename(cur['source_path'])}", Qt.TextElideMode.ElideMiddle, 265)
+                    self.lbl_source.setText(elided)
+                    self.lbl_source.setToolTip(cur["source_path"])
+                fit_idx = self.combo_fit.findData(cur["fit_mode"])
+                if fit_idx >= 0:
+                    self.combo_fit.setCurrentIndex(fit_idx)
+                self.spin_radius.setValue(cur["corner_radius"])
+                self.spin_mins.setValue(cur["interval_minutes"])
+                self.spin_secs.setValue(cur["interval_seconds"])
                 is_folder = cur["source_type"] == "folder"
-                self.spin_mins.set_sensitive(is_folder)
-                self.spin_secs.set_sensitive(is_folder)
-                self.spin_w.set_value(cur["width"])
-                self.spin_h.set_value(cur["height"])
-                self.sw_locked.set_active(bool(cur["locked"]))
-                self.sw_visible.set_active(bool(cur["visible"]))
-                self.btn_clear_media.set_sensitive(cur["source_type"] != "none")
+                self.spin_mins.setEnabled(is_folder)
+                self.spin_secs.setEnabled(is_folder)
+                self.spin_w.setValue(cur["width"])
+                self.spin_h.setValue(cur["height"])
+                self.sw_locked.setChecked(bool(cur["locked"]))
+                self.sw_visible.setChecked(bool(cur["visible"]))
+                self.btn_clear_media.setEnabled(cur["source_type"] != "none")
             else:
-                self.entry_name.set_text("")
-                self.lbl_source.set_text("None")
-                self.spin_mins.set_sensitive(False)
-                self.spin_secs.set_sensitive(False)
+                self.entry_name.setText("")
+                self.lbl_source.setText("None")
+                self.spin_mins.setEnabled(False)
+                self.spin_secs.setEnabled(False)
 
-            self.sw_autostart.set_active(bool(self.app.cfg.get("autostart", False)))
-            self.sw_pause_obscured.set_active(bool(self.app.cfg.get("pause_when_obscured", True)))
-            self.combo_def_fit.set_active_id(self.app.cfg.get("default_fit_mode", "cover"))
-            self.spin_def_radius.set_value(self.app.cfg.get("default_corner_radius", 16))
-            self.spin_def_mins.set_value(self.app.cfg.get("default_interval_minutes", 1))
-            self.spin_def_secs.set_value(self.app.cfg.get("default_interval_seconds", 0))
-            self.btn_revert_pack.set_sensitive(has_backup())
+            self.sw_autostart.setChecked(bool(self.app.cfg.get("autostart", False)))
+            self.sw_pause_obscured.setChecked(bool(self.app.cfg.get("pause_when_obscured", True)))
+            def_fit_idx = self.combo_def_fit.findData(self.app.cfg.get("default_fit_mode", "cover"))
+            if def_fit_idx >= 0:
+                self.combo_def_fit.setCurrentIndex(def_fit_idx)
+            self.spin_def_radius.setValue(self.app.cfg.get("default_corner_radius", 16))
+            self.spin_def_mins.setValue(self.app.cfg.get("default_interval_minutes", 1))
+            self.spin_def_secs.setValue(self.app.cfg.get("default_interval_seconds", 0))
+            self.btn_revert_pack.setEnabled(has_backup())
             self.refresh_hotkey_ui()
         finally:
             self._syncing = False

@@ -70,17 +70,19 @@ jobs:
             HOME="$TMP_DIR/home" \
             XDG_CONFIG_HOME="$TMP_DIR/cfg" \
             XDG_DATA_HOME="$TMP_DIR/data" \
+            QT_QPA_PLATFORM=offscreen \
             /usr/bin/latster-media-displayer --help
 
           sudo -u nobody env \
             HOME="$TMP_DIR/home" \
             XDG_CONFIG_HOME="$TMP_DIR/cfg" \
             XDG_DATA_HOME="$TMP_DIR/data" \
+            QT_QPA_PLATFORM=offscreen \
             /usr/bin/latster-media-displayer import "$TMP_DIR/ci.latster"
 
           test -f "$TMP_DIR/cfg/latster-media-displayer/config.json"
           test -d "$TMP_DIR/data/latster-media-displayer/packs/ci-smoke"
-          python3 -m unittest discover -s tests -v
+          QT_QPA_PLATFORM=offscreen python3 -m unittest discover -s tests -v
           sudo rm -rf "$TMP_DIR"
 
       - name: Upload .deb to GitHub Release

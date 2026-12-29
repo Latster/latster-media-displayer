@@ -2,12 +2,9 @@ import math
 import os
 import re
 
-import cairo
-import gi
-
-gi.require_version("Gdk", "3.0")
-gi.require_version("GdkPixbuf", "2.0")
-from gi.repository import Gdk, GdkPixbuf, GLib
+from PySide6.QtCore import QRectF, Qt
+from PySide6.QtGui import QGuiApplication, QImage, QImageReader, QPainter, QPixmap
+from PySide6.QtSvg import QSvgRenderer
 
 try:
     from PIL import Image, ImageOps, ImageSequence
@@ -27,11 +24,17 @@ def _supported_extensions():
         "pnm", "ppm", "pgm", "pbm", "xpm", "xbm", "dds", "jp2",
     }
     try:
-        for fmt in GdkPixbuf.Pixbuf.get_formats():
-            for ext in fmt.get_extensions():
-                exts.add(ext.lower())
+        for fmt in QImageReader.supportedImageFormats():
+            exts.add(bytes(fmt).decode("ascii", errors="ignore").lower())
     except Exception:
         pass
+    if Image is not None:
+        try:
+            Image.init()
+            for ext in Image.EXTENSION:
+                exts.add(ext.lstrip(".").lower())
+        except Exception:
+            pass
     return frozenset(exts)
 
 
@@ -85,97 +88,108 @@ def compute_draw_box(src_w, src_h, dst_w, dst_h, fit_mode):
     return x, y, w, h
 
 
-def pixbuf_to_target_surface(pb, dst_w, dst_h, fit_mode):
+def _pil_to_qimage(pil_img, dst_w, dst_h, fit_mode, fast=False):
     dst_w = max(1, int(dst_w))
     dst_h = max(1, int(dst_h))
-    surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, dst_w, dst_h)
-    cr = cairo.Context(surface)
-    src_w, src_h = pb.get_width(), pb.get_height()
-    dx, dy, dw, dh = compute_draw_box(src_w, src_h, dst_w, dst_h, fit_mode)
-    if dw <= 0 or dh <= 0:
-        return surface
-    cr.save()
-    cr.translate(dx, dy)
-    cr.scale(dw / float(src_w), dh / float(src_h))
-    Gdk.cairo_set_source_pixbuf(cr, pb, 0, 0)
-    pattern = cr.get_source()
-    if dw != src_w or dh != src_h:
-        pattern.set_filter(cairo.FILTER_BILINEAR)
-    cr.paint()
-    cr.restore()
-    surface.flush()
-    return surface
-
-
-def _pil_to_pixbuf(pil_img):
     rgba = pil_img.convert("RGBA")
-    w, h = rgba.size
-    data = GLib.Bytes.new(rgba.tobytes())
-    return GdkPixbuf.Pixbuf.new_from_bytes(
-        data, GdkPixbuf.Colorspace.RGB, True, 8, w, h, w * 4
-    )
+    src_w, src_h = rgba.size
+    if src_w <= 0 or src_h <= 0:
+        return None
+    dx, dy, dw, dh = compute_draw_box(src_w, src_h, dst_w, dst_h, fit_mode)
+    tw = max(1, int(round(dw)))
+    th = max(1, int(round(dh)))
+    resampling = Image.Resampling.BILINEAR if fast else Image.Resampling.LANCZOS
+
+    if fit_mode != "center" and (tw != src_w or th != src_h):
+        rgba = rgba.resize((tw, th), resampling)
+        src_w, src_h = tw, th
+
+    if src_w == dst_w and src_h == dst_h and int(round(dx)) == 0 and int(round(dy)) == 0:
+        canvas = rgba
+    else:
+        canvas = Image.new("RGBA", (dst_w, dst_h), (0, 0, 0, 0))
+        ox = int(round((dst_w - src_w) / 2.0))
+        oy = int(round((dst_h - src_h) / 2.0))
+        canvas.paste(rgba, (ox, oy))
+
+    raw = canvas.tobytes("raw", "RGBA")
+    return QImage(raw, dst_w, dst_h, dst_w * 4, QImage.Format.Format_RGBA8888).copy()
 
 
-def _load_static_pixbuf(path, dst_w, dst_h, fit_mode):
-    try:
-        fmt, orig_w, orig_h = GdkPixbuf.Pixbuf.get_file_info(path)
-    except Exception:
-        fmt, orig_w, orig_h = None, 0, 0
+def _qimage_to_target(src_img, dst_w, dst_h, fit_mode):
+    if src_img is None or src_img.isNull():
+        return None
+    dst_w = max(1, int(dst_w))
+    dst_h = max(1, int(dst_h))
+    out = QImage(dst_w, dst_h, QImage.Format.Format_ARGB32_Premultiplied)
+    out.fill(Qt.GlobalColor.transparent)
+    dx, dy, dw, dh = compute_draw_box(src_img.width(), src_img.height(), dst_w, dst_h, fit_mode)
+    painter = QPainter(out)
+    painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+    painter.drawImage(QRectF(dx, dy, dw, dh), src_img, QRectF(0, 0, src_img.width(), src_img.height()))
+    painter.end()
+    return out
 
-    is_svg = fmt is not None and fmt.get_name() == "svg"
-    try:
-        if is_svg:
-            if fit_mode == "stretch":
-                pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(path, dst_w, dst_h, False)
-            elif fit_mode == "center":
-                pb = GdkPixbuf.Pixbuf.new_from_file(path)
-            else:
-                _, _, dw, dh = compute_draw_box(max(1, orig_w), max(1, orig_h), dst_w, dst_h, fit_mode)
-                pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(
-                    path, max(1, int(round(dw))), max(1, int(round(dh))), True
-                )
-        elif orig_w > 0 and orig_h > 0 and fit_mode != "center":
-            max_target = max(dst_w, dst_h)
-            if fit_mode == "cover":
-                scale = max(dst_w / float(orig_w), dst_h / float(orig_h))
-                tw = max(1, int(math.ceil(orig_w * scale)))
-                th = max(1, int(math.ceil(orig_h * scale)))
-            elif fit_mode == "contain":
-                scale = min(dst_w / float(orig_w), dst_h / float(orig_h))
-                tw = max(1, int(math.ceil(orig_w * scale)))
-                th = max(1, int(math.ceil(orig_h * scale)))
-            else:
-                tw, th = dst_w, dst_h
-            if tw < orig_w and th < orig_h and max_target > 0:
-                pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(path, tw, th, fit_mode != "stretch")
-            else:
-                pb = GdkPixbuf.Pixbuf.new_from_file(path)
-        else:
-            pb = GdkPixbuf.Pixbuf.new_from_file(path)
-        oriented = pb.apply_embedded_orientation()
-        if oriented is not None:
-            pb = oriented
-        return pb
-    except Exception:
-        if Image is None:
-            return None
+
+def _load_svg_qimage(path, dst_w, dst_h, fit_mode):
+    renderer = QSvgRenderer(path)
+    if not renderer.isValid():
+        return None
+    sz = renderer.defaultSize()
+    orig_w = max(1, sz.width()) if sz.isValid() else dst_w
+    orig_h = max(1, sz.height()) if sz.isValid() else dst_h
+    dx, dy, dw, dh = compute_draw_box(orig_w, orig_h, dst_w, dst_h, fit_mode)
+    out = QImage(max(1, int(dst_w)), max(1, int(dst_h)), QImage.Format.Format_ARGB32_Premultiplied)
+    out.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(out)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    renderer.render(painter, QRectF(dx, dy, dw, dh))
+    painter.end()
+    return out
+
+
+def _load_static_qimage(path, dst_w, dst_h, fit_mode):
+    ext = os.path.splitext(path)[1].lstrip(".").lower()
+    if ext == "svg":
+        svg_img = _load_svg_qimage(path, dst_w, dst_h, fit_mode)
+        if svg_img is not None:
+            return svg_img
+
+    if Image is not None:
         try:
             with Image.open(path) as img:
                 if ImageOps is not None:
                     img = ImageOps.exif_transpose(img)
-                return _pil_to_pixbuf(img)
+                return _pil_to_qimage(img, dst_w, dst_h, fit_mode, fast=False)
         except Exception:
-            return None
+            pass
+
+    reader = QImageReader(path)
+    reader.setAutoTransform(True)
+    orig = reader.size()
+    if orig.isValid() and fit_mode != "center":
+        _, _, dw, dh = compute_draw_box(orig.width(), orig.height(), dst_w, dst_h, fit_mode)
+        tw, th = max(1, int(math.ceil(dw))), max(1, int(math.ceil(dh)))
+        if tw < orig.width() and th < orig.height():
+            reader.setScaledSize(reader.size().scaled(tw, th, Qt.AspectRatioMode.IgnoreAspectRatio))
+    qimg = reader.read()
+    return _qimage_to_target(qimg, dst_w, dst_h, fit_mode)
 
 
 class StaticMedia:
-    def __init__(self, path, surface):
+    def __init__(self, path, image):
         self.path = path
-        self.surface = surface
+        self.image = image
+        self._pixmap = None
         self.is_animated = False
 
-    def current_surface(self):
-        return self.surface
+    def current_image(self):
+        return self.image
+
+    def current_pixmap(self):
+        if self._pixmap is None and self.image is not None and QGuiApplication.instance() is not None:
+            self._pixmap = QPixmap.fromImage(self.image)
+        return self._pixmap
 
     def next_delay_ms(self):
         return None
@@ -184,7 +198,8 @@ class StaticMedia:
         return False
 
     def release(self):
-        self.surface = None
+        self.image = None
+        self._pixmap = None
 
 
 class CachedAnimationMedia:
@@ -192,11 +207,21 @@ class CachedAnimationMedia:
         self.path = path
         self.frames = frames
         self.delays = delays
+        self._pixmaps = {}
         self.index = 0
         self.is_animated = len(frames) > 1
 
-    def current_surface(self):
+    def current_image(self):
         return self.frames[self.index] if self.frames else None
+
+    def current_pixmap(self):
+        if not self.frames or QGuiApplication.instance() is None:
+            return None
+        pm = self._pixmaps.get(self.index)
+        if pm is None:
+            pm = QPixmap.fromImage(self.frames[self.index])
+            self._pixmaps[self.index] = pm
+        return pm
 
     def next_delay_ms(self):
         if not self.is_animated:
@@ -212,58 +237,7 @@ class CachedAnimationMedia:
     def release(self):
         self.frames = []
         self.delays = []
-
-
-def _advance_timeval(tv, delay_ms):
-    tv.tv_usec += max(1, int(delay_ms)) * 1000
-    tv.tv_sec += tv.tv_usec // 1000000
-    tv.tv_usec %= 1000000
-
-
-class StreamingPixbufAnimationMedia:
-    def __init__(self, path, anim, dst_w, dst_h, fit_mode):
-        self.path = path
-        self.anim = anim
-        self.tv = GLib.TimeVal()
-        self.tv.tv_sec = 1000
-        self.tv.tv_usec = 0
-        self.iter = anim.get_iter(self.tv)
-        self.dst_w = dst_w
-        self.dst_h = dst_h
-        self.fit_mode = fit_mode
-        self.is_animated = True
-        self.surface = self._render_current()
-
-    def _render_current(self):
-        pb = self.iter.get_pixbuf()
-        if pb is None:
-            return None
-        return pixbuf_to_target_surface(pb, self.dst_w, self.dst_h, self.fit_mode)
-
-    def current_surface(self):
-        return self.surface
-
-    def next_delay_ms(self):
-        delay = self.iter.get_delay_time()
-        if delay < 0:
-            return None
-        return max(MIN_FRAME_DELAY_MS, int(delay))
-
-    def advance(self):
-        if self.iter is None:
-            return False
-        delay = self.iter.get_delay_time()
-        if delay < 0:
-            return False
-        _advance_timeval(self.tv, delay)
-        self.iter.advance(self.tv)
-        self.surface = self._render_current()
-        return self.surface is not None
-
-    def release(self):
-        self.surface = None
-        self.iter = None
-        self.anim = None
+        self._pixmaps.clear()
 
 
 class StreamingPilAnimationMedia:
@@ -276,18 +250,24 @@ class StreamingPilAnimationMedia:
         self.n_frames = max(1, getattr(self.img, "n_frames", 1))
         self.index = 0
         self.is_animated = self.n_frames > 1
-        self.surface = None
+        self.image = None
+        self._pixmap = None
         self.delay_ms = 100
         self._load_frame(0)
 
     def _load_frame(self, idx):
         self.img.seek(idx)
         self.delay_ms = max(MIN_FRAME_DELAY_MS, int(self.img.info.get("duration", 100) or 100))
-        pb = _pil_to_pixbuf(self.img)
-        self.surface = pixbuf_to_target_surface(pb, self.dst_w, self.dst_h, self.fit_mode)
+        self.image = _pil_to_qimage(self.img, self.dst_w, self.dst_h, self.fit_mode, fast=True)
+        self._pixmap = None
 
-    def current_surface(self):
-        return self.surface
+    def current_image(self):
+        return self.image
+
+    def current_pixmap(self):
+        if self._pixmap is None and self.image is not None and QGuiApplication.instance() is not None:
+            self._pixmap = QPixmap.fromImage(self.image)
+        return self._pixmap
 
     def next_delay_ms(self):
         if not self.is_animated:
@@ -302,10 +282,11 @@ class StreamingPilAnimationMedia:
             self._load_frame(self.index)
         except Exception:
             return False
-        return self.surface is not None
+        return self.image is not None
 
     def release(self):
-        self.surface = None
+        self.image = None
+        self._pixmap = None
         if self.img is not None:
             try:
                 self.img.close()
@@ -332,54 +313,14 @@ def _try_load_pil_animation(path, dst_w, dst_h, fit_mode):
             for frame in ImageSequence.Iterator(img):
                 delay = frame.info.get("duration", 100)
                 delays.append(max(MIN_FRAME_DELAY_MS, int(delay or 100)))
-                pb = _pil_to_pixbuf(frame)
-                frames.append(pixbuf_to_target_surface(pb, dst_w, dst_h, fit_mode))
+                qimg = _pil_to_qimage(frame, dst_w, dst_h, fit_mode, fast=True)
+                if qimg is not None:
+                    frames.append(qimg)
             if len(frames) > 1:
                 return CachedAnimationMedia(path, frames, delays)
     except Exception:
         return None
     return None
-
-
-def _try_load_gdk_animation(path, dst_w, dst_h, fit_mode):
-    try:
-        anim = GdkPixbuf.PixbufAnimation.new_from_file(path)
-    except Exception:
-        return None
-    if anim is None or anim.is_static_image():
-        return None
-
-    frame_budget = max(2, ANIMATION_BUDGET_BYTES // max(1, dst_w * dst_h * 4))
-    tv = GLib.TimeVal()
-    tv.tv_sec = 1000
-    tv.tv_usec = 0
-    it = anim.get_iter(tv)
-    frames = []
-    delays = []
-    first_sig = None
-    while len(frames) <= frame_budget:
-        delay = it.get_delay_time()
-        if delay < 0:
-            break
-        pb = it.get_pixbuf()
-        if pb is None:
-            break
-        sig = (pb.get_width(), pb.get_height(), hash(pb.get_pixels()[:512]))
-        if first_sig is None:
-            first_sig = sig
-        elif len(frames) >= 2 and sig == first_sig:
-            break
-        frames.append(pixbuf_to_target_surface(pb, dst_w, dst_h, fit_mode))
-        delays.append(max(MIN_FRAME_DELAY_MS, int(delay)))
-        _advance_timeval(tv, delay)
-        it.advance(tv)
-
-    if len(frames) <= 1:
-        return None
-    if len(frames) > frame_budget:
-        frames.clear()
-        return StreamingPixbufAnimationMedia(path, anim, dst_w, dst_h, fit_mode)
-    return CachedAnimationMedia(path, frames, delays)
 
 
 def load_media(path, dst_w, dst_h, fit_mode="cover"):
@@ -389,20 +330,12 @@ def load_media(path, dst_w, dst_h, fit_mode="cover"):
     dst_h = max(1, int(dst_h))
     ext = os.path.splitext(path)[1].lstrip(".").lower()
 
-    if ext == "gif":
-        pil_anim = _try_load_pil_animation(path, dst_w, dst_h, fit_mode)
-        if pil_anim is not None:
-            return pil_anim
-        gdk_anim = _try_load_gdk_animation(path, dst_w, dst_h, fit_mode)
-        if gdk_anim is not None:
-            return gdk_anim
-    elif ext == "webp":
+    if ext in ("gif", "webp"):
         pil_anim = _try_load_pil_animation(path, dst_w, dst_h, fit_mode)
         if pil_anim is not None:
             return pil_anim
 
-    pb = _load_static_pixbuf(path, dst_w, dst_h, fit_mode)
-    if pb is None:
+    qimg = _load_static_qimage(path, dst_w, dst_h, fit_mode)
+    if qimg is None or qimg.isNull():
         return None
-    surface = pixbuf_to_target_surface(pb, dst_w, dst_h, fit_mode)
-    return StaticMedia(path, surface)
+    return StaticMedia(path, qimg)

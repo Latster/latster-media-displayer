@@ -59,6 +59,8 @@ def _validate_archive_members(zf):
     for info in zf.infolist():
         if stat.S_ISLNK(info.external_attr >> 16):
             raise PackError(f"Symbolic links are not allowed in packs: {info.filename!r}")
+        orig_name = getattr(info, "orig_filename", info.filename)
+        _validate_member_name(orig_name)
         _validate_member_name(info.filename)
 
 

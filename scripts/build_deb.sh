@@ -21,29 +21,34 @@ if [ -z "$VERSION" ] || ! [[ "$VERSION" =~ ^[0-9] ]]; then
   exit 1
 fi
 
+DIST_DIR="${2:-${DIST_DIR:-$ROOT/dist/$APP_NAME}}"
+if [ ! -x "$DIST_DIR/$APP_NAME" ]; then
+  if command -v pyinstaller >/dev/null 2>&1; then
+    pyinstaller --noconfirm --distpath "$ROOT/dist" --workpath "$ROOT/build/pyinstaller" "$ROOT/packaging/latster.spec"
+  else
+    echo "Missing PyInstaller bundle at $DIST_DIR/$APP_NAME (run pyinstaller packaging/latster.spec first)." >&2
+    exit 1
+  fi
+fi
+
 STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT
 
 APP_DIR="$STAGE/opt/latster/$APP_NAME"
 mkdir -p \
   "$STAGE/DEBIAN" \
-  "$APP_DIR/media_core" \
-  "$APP_DIR/platform_api" \
-  "$APP_DIR/assets" \
+  "$APP_DIR" \
   "$STAGE/usr/bin" \
   "$STAGE/usr/share/applications" \
   "$STAGE/usr/share/icons/hicolor/256x256/apps" \
   "$STAGE/usr/share/mime/packages"
 
-install -m 0755 "$ROOT/latster-media-displayer.py" "$APP_DIR/latster-media-displayer.py"
-install -m 0644 "$ROOT/latster_settings.py" "$APP_DIR/latster_settings.py"
-install -m 0644 "$ROOT/media_core/"*.py "$APP_DIR/media_core/"
-install -m 0644 "$ROOT/platform_api/"*.py "$APP_DIR/platform_api/"
-install -m 0644 "$ROOT/assets/latster_logo.png" "$APP_DIR/assets/latster_logo.png"
+cp -a "$DIST_DIR/." "$APP_DIR/"
+chmod 0755 "$APP_DIR/$APP_NAME"
 
 cat > "$STAGE/usr/bin/$APP_NAME" <<'EOF'
 #!/bin/sh
-exec python3 -B /opt/latster/latster-media-displayer/latster-media-displayer.py "$@"
+exec /opt/latster/latster-media-displayer/latster-media-displayer "$@"
 EOF
 chmod 0755 "$STAGE/usr/bin/$APP_NAME"
 
@@ -60,6 +65,6 @@ install -m 0755 "$ROOT/debian/prerm" "$STAGE/DEBIAN/prerm"
 install -m 0755 "$ROOT/debian/postrm" "$STAGE/DEBIAN/postrm"
 find "$STAGE" -type d -exec chmod 0755 {} +
 
-OUT_DEB="$ROOT/${APP_NAME}_${VERSION}_all.deb"
+OUT_DEB="$ROOT/${APP_NAME}_${VERSION}_amd64.deb"
 dpkg-deb --build --root-owner-group "$STAGE" "$OUT_DEB"
 printf 'Built %s\n' "$OUT_DEB"

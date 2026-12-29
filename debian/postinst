@@ -2,7 +2,6 @@
 set -e
 
 if [ "$1" = "configure" ]; then
-    python3 -m compileall -q /opt/latster/latster-media-displayer >/dev/null 2>&1 || true
     if command -v update-mime-database >/dev/null 2>&1; then
         update-mime-database /usr/share/mime >/dev/null 2>&1 || true
     fi

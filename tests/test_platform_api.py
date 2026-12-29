@@ -11,7 +11,43 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
 from platform_api import autostart, desktop, paths, single_instance
 
 
+def _posix_str(p):
+    return str(p).replace("\\", "/")
+
+
 class PlatformPathsTests(unittest.TestCase):
+    def test_linux_xdg_paths(self):
+        env = {
+            "XDG_CONFIG_HOME": "/xdg/cfg",
+            "XDG_DATA_HOME": "/xdg/data",
+            "XDG_CACHE_HOME": "/xdg/cache",
+            "XDG_RUNTIME_DIR": "/xdg/run",
+        }
+        with mock.patch.dict(os.environ, env, clear=False), \
+             mock.patch.object(paths, "IS_WINDOWS", False), \
+             mock.patch.object(paths, "IS_MACOS", False), \
+             mock.patch.object(paths, "IS_LINUX", True):
+            self.assertEqual(
+                _posix_str(paths.config_dir("latster-media-displayer")),
+                "/xdg/cfg/latster-media-displayer",
+            )
+            self.assertEqual(
+                _posix_str(paths.data_dir("latster-media-displayer")),
+                "/xdg/data/latster-media-displayer",
+            )
+            self.assertEqual(
+                _posix_str(paths.cache_dir("latster-media-displayer")),
+                "/xdg/cache/latster-media-displayer",
+            )
+            self.assertEqual(
+                _posix_str(paths.runtime_dir("latster-media-displayer")),
+                "/xdg/run",
+            )
+            self.assertEqual(
+                _posix_str(paths.autostart_dir()),
+                "/xdg/cfg/autostart",
+            )
+
     def test_windows_paths(self):
         env = {"APPDATA": "/win/roaming", "LOCALAPPDATA": "/win/local"}
         with mock.patch.dict(os.environ, env, clear=False), \
@@ -19,16 +55,16 @@ class PlatformPathsTests(unittest.TestCase):
              mock.patch.object(paths, "IS_MACOS", False), \
              mock.patch.object(paths, "IS_LINUX", False):
             self.assertEqual(
-                paths.config_dir("latster-media-displayer"),
-                os.path.join("/win/roaming", "Latster", "latster-media-displayer"),
+                _posix_str(paths.config_dir("latster-media-displayer")),
+                "/win/roaming/Latster/latster-media-displayer",
             )
             self.assertEqual(
-                paths.data_dir("latster-media-displayer"),
-                os.path.join("/win/local", "Latster", "latster-media-displayer"),
+                _posix_str(paths.data_dir("latster-media-displayer")),
+                "/win/local/Latster/latster-media-displayer",
             )
             self.assertEqual(
-                paths.cache_dir("latster-media-displayer"),
-                os.path.join("/win/local", "Latster", "latster-media-displayer", "Cache"),
+                _posix_str(paths.cache_dir("latster-media-displayer")),
+                "/win/local/Latster/latster-media-displayer/Cache",
             )
 
     def test_macos_paths(self):
@@ -37,17 +73,29 @@ class PlatformPathsTests(unittest.TestCase):
              mock.patch.object(paths, "IS_LINUX", False), \
              mock.patch("os.path.expanduser", return_value="/Users/alex"):
             self.assertEqual(
-                paths.config_dir("latster-media-displayer"),
-                os.path.join("/Users/alex", "Library", "Application Support", "Latster", "latster-media-displayer"),
+                _posix_str(paths.config_dir("latster-media-displayer")),
+                "/Users/alex/Library/Application Support/Latster/latster-media-displayer",
             )
             self.assertEqual(
-                paths.cache_dir("latster-media-displayer"),
-                os.path.join("/Users/alex", "Library", "Caches", "Latster", "latster-media-displayer"),
+                _posix_str(paths.cache_dir("latster-media-displayer")),
+                "/Users/alex/Library/Caches/Latster/latster-media-displayer",
             )
             self.assertEqual(
-                paths.autostart_dir(),
-                os.path.join("/Users/alex", "Library", "LaunchAgents"),
+                _posix_str(paths.autostart_dir()),
+                "/Users/alex/Library/LaunchAgents",
             )
+
+    def test_frozen_asset_resolution(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            assets_dir = os.path.join(tmp, "assets")
+            os.makedirs(assets_dir)
+            logo = os.path.join(assets_dir, "latster_logo.png")
+            with open(logo, "wb") as f:
+                f.write(b"PNG")
+            with mock.patch.object(sys, "frozen", True, create=True), \
+                 mock.patch.object(sys, "_MEIPASS", tmp, create=True):
+                self.assertEqual(paths.asset_path("latster_logo.png"), logo)
+                self.assertEqual(paths.assets_dir(), assets_dir)
 
 
 class AutostartTests(unittest.TestCase):
@@ -55,7 +103,10 @@ class AutostartTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             with mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": tmp}, clear=False), \
                  mock.patch.object(autostart, "IS_WINDOWS", False), \
-                 mock.patch.object(autostart, "IS_MACOS", False):
+                 mock.patch.object(autostart, "IS_MACOS", False), \
+                 mock.patch.object(paths, "IS_WINDOWS", False), \
+                 mock.patch.object(paths, "IS_MACOS", False), \
+                 mock.patch.object(paths, "IS_LINUX", True):
                 self.assertFalse(autostart.is_autostart_enabled("latster-media-displayer"))
                 ok = autostart.set_autostart(True, "/opt/latster/latster-media-displayer/latster-media-displayer.py", "latster")
                 self.assertTrue(ok)
@@ -122,11 +173,19 @@ class SingleInstanceTests(unittest.TestCase):
 
 class DesktopHelpersTests(unittest.TestCase):
     def test_non_linux_helpers_safe(self):
-        with mock.patch.object(desktop, "IS_LINUX", False):
+        with mock.patch.object(desktop, "IS_LINUX", False), \
+             mock.patch.object(desktop, "IS_WINDOWS", False):
             self.assertFalse(desktop.is_wayland())
             self.assertEqual(desktop.detect_external_desktop_widgets(), [])
             hk = desktop.HotkeyManager()
             self.assertEqual(hk.apply("<Control><Alt>d", lambda: None), "unsupported")
+
+        with mock.patch.object(desktop, "IS_LINUX", False), \
+             mock.patch.object(desktop, "IS_WINDOWS", True):
+            hk_win = desktop.HotkeyManager()
+            status = hk_win.apply("<Control><Alt>d", lambda: None)
+            self.assertIn(status, ("ok", "failed"))
+            hk_win.suspend()
 
 
 if __name__ == "__main__":

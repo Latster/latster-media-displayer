@@ -98,10 +98,13 @@ class QtUiSmokeTests(unittest.TestCase):
             os.makedirs(cfg)
             os.makedirs(data)
             os.makedirs(run)
-            old_env = {k: os.environ.get(k) for k in ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_RUNTIME_DIR")}
+            env_keys = ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_RUNTIME_DIR", "APPDATA", "LOCALAPPDATA")
+            old_env = {k: os.environ.get(k) for k in env_keys}
             os.environ["XDG_CONFIG_HOME"] = cfg
             os.environ["XDG_DATA_HOME"] = data
             os.environ["XDG_RUNTIME_DIR"] = run
+            os.environ["APPDATA"] = cfg
+            os.environ["LOCALAPPDATA"] = data
             try:
                 img_path = os.path.join(tmp, "pic.png")
                 Image.new("RGB", (80, 60), (200, 40, 40)).save(img_path)
@@ -146,6 +149,27 @@ class QtUiSmokeTests(unittest.TestCase):
         self.assertEqual(resolve_move(Rect(550, 350, 100, 100), Rect(350, 350, 100, 100), bound, obs), Rect(400, 350, 100, 100))
         self.assertEqual(resolve_resize(Rect(300, 350, 300, 100), Rect(300, 350, 150, 100), (False, True, False, False), bound, obs), Rect(300, 350, 200, 100))
         self.assertEqual(resolve_creation_drag(300, 350, 650, 450, bound, obs), Rect(300, 350, 200, 100))
+
+    def test_ensure_stdio_handles_none_streams(self):
+        root_dir = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+        spec = importlib.util.spec_from_file_location("lmd_stdio", os.path.join(root_dir, "latster-media-displayer.py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        orig_out, orig_err = sys.stdout, sys.stderr
+        try:
+            sys.stdout = None
+            sys.stderr = None
+            mod._ensure_stdio()
+            self.assertIsNotNone(sys.stdout)
+            self.assertIsNotNone(sys.stderr)
+            print("stdio guard ok")
+        finally:
+            if sys.stdout is not None and sys.stdout is not orig_out:
+                sys.stdout.close()
+            if sys.stderr is not None and sys.stderr is not orig_err:
+                sys.stderr.close()
+            sys.stdout = orig_out
+            sys.stderr = orig_err
 
 
 if __name__ == "__main__":

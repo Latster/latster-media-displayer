@@ -10,9 +10,10 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
 
 from PIL import Image
 
-from media_core.config import load_config, save_config
+from media_core.config import load_config, packs_dir, save_config
 from media_core.packs import (
     PackError,
+    _validate_archive_members,
     export_pack,
     has_backup,
     import_pack,
@@ -25,22 +26,21 @@ class PackTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = self.tmp.name
-        self.orig_cfg_home = os.environ.get("XDG_CONFIG_HOME")
-        self.orig_data_home = os.environ.get("XDG_DATA_HOME")
+        self.env_keys = ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "APPDATA", "LOCALAPPDATA")
+        self.orig_env = {k: os.environ.get(k) for k in self.env_keys}
         self.cfg_home = os.path.join(self.root, "cfg")
         self.data_home = os.path.join(self.root, "data")
         os.environ["XDG_CONFIG_HOME"] = self.cfg_home
         os.environ["XDG_DATA_HOME"] = self.data_home
+        os.environ["APPDATA"] = self.cfg_home
+        os.environ["LOCALAPPDATA"] = self.data_home
 
     def tearDown(self):
-        if self.orig_cfg_home is None:
-            os.environ.pop("XDG_CONFIG_HOME", None)
-        else:
-            os.environ["XDG_CONFIG_HOME"] = self.orig_cfg_home
-        if self.orig_data_home is None:
-            os.environ.pop("XDG_DATA_HOME", None)
-        else:
-            os.environ["XDG_DATA_HOME"] = self.orig_data_home
+        for k, v in self.orig_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
         self.tmp.cleanup()
 
     def _make_image(self, path, color=(200, 40, 40)):
@@ -139,7 +139,7 @@ class PackTests(unittest.TestCase):
         self.assertFalse(imported["pause_when_obscured"])
         self.assertEqual(len(imported["displays"]), 2)
 
-        pack_dir = os.path.join(self.data_home, "latster-media-displayer", "packs", "crimson-pack")
+        pack_dir = os.path.join(packs_dir(), "crimson-pack")
         self.assertEqual(res["pack_dir"], pack_dir)
         d1, d2 = imported["displays"]
         self.assertEqual(d1["source_type"], "file")
@@ -233,6 +233,16 @@ class PackTests(unittest.TestCase):
             zf.writestr(zi, "/etc/passwd")
         with self.assertRaises(PackError):
             import_pack(sym_pack)
+
+        zi = zipfile.ZipInfo("media_displayer/assets/a/ok.png")
+        zi.orig_filename = "../../evil.png"
+
+        class _FakeZip:
+            def infolist(self_inner):
+                return [zi]
+
+        with self.assertRaises(PackError):
+            _validate_archive_members(_FakeZip())
 
     def test_missing_media_displayer_or_manifest_raises(self):
         no_md = os.path.join(self.root, "music_only.latster")

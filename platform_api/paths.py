@@ -11,20 +11,41 @@ _DEFAULT_ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 
 
 def app_root_dir(anchor_file=None):
+    if getattr(sys, "frozen", False):
+        meipass = getattr(sys, "_MEIPASS", None)
+        if meipass and os.path.isdir(meipass):
+            return meipass
+        return os.path.dirname(os.path.realpath(sys.executable))
     if anchor_file:
         return os.path.dirname(os.path.realpath(anchor_file))
     return _DEFAULT_ROOT
 
 
 def assets_dir(anchor_file=None):
+    found = asset_path("latster_logo.png", anchor_file=anchor_file)
+    if found:
+        return os.path.dirname(found)
     return os.path.join(app_root_dir(anchor_file), "assets")
 
 
 def asset_path(filename, anchor_file=None):
-    root = app_root_dir(anchor_file)
-    for candidate in (os.path.join(root, "assets", filename), os.path.join(root, filename)):
-        if os.path.isfile(candidate):
-            return candidate
+    roots = []
+    if getattr(sys, "frozen", False):
+        meipass = getattr(sys, "_MEIPASS", None)
+        if meipass:
+            roots.append(meipass)
+        roots.append(os.path.dirname(os.path.realpath(sys.executable)))
+    if anchor_file:
+        roots.append(os.path.dirname(os.path.realpath(anchor_file)))
+    roots.append(_DEFAULT_ROOT)
+    seen = set()
+    for root in roots:
+        if not root or root in seen:
+            continue
+        seen.add(root)
+        for candidate in (os.path.join(root, "assets", filename), os.path.join(root, filename)):
+            if os.path.isfile(candidate):
+                return candidate
     return None
 
 

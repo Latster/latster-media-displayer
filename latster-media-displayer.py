@@ -51,7 +51,11 @@ from media_core.packs import (
     revert_last_pack as revert_latster_pack,
 )
 
-SCRIPT_PATH = os.path.realpath(__file__)
+SCRIPT_PATH = (
+    os.path.realpath(sys.executable)
+    if getattr(sys, "frozen", False)
+    else os.path.realpath(__file__)
+)
 
 
 class LatsterMediaDisplayerApp:
@@ -411,7 +415,15 @@ def _looks_like_pack_arg(arg):
     return low.endswith(".latster") or low.endswith(".zip") or low.startswith("file://")
 
 
+def _ensure_stdio():
+    if sys.stdout is None:
+        sys.stdout = open(os.devnull, "w", encoding="utf-8")
+    if sys.stderr is None:
+        sys.stderr = open(os.devnull, "w", encoding="utf-8")
+
+
 def main():
+    _ensure_stdio()
     parser = argparse.ArgumentParser(prog="latster-media-displayer")
     parser.add_argument("command", nargs="?")
     parser.add_argument("target", nargs="?")

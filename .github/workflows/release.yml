@@ -9,33 +9,51 @@ permissions:
   contents: write
 
 jobs:
-  build-and-release:
+  build-linux:
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      deb_file: ${{ steps.meta.outputs.deb_file }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
-      - name: Build Debian package
-        id: build
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies in venv
+        run: |
+          python -m venv .ci-venv
+          .ci-venv/bin/python -m pip install --upgrade pip
+          .ci-venv/bin/pip install -r requirements.txt pyinstaller
+
+      - name: Run unit tests
+        run: |
+          QT_QPA_PLATFORM=offscreen .ci-venv/bin/python -m unittest discover -s tests -v
+
+      - name: Build PyInstaller bundle and .deb package
+        id: meta
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
+          .ci-venv/bin/pyinstaller --noconfirm packaging/latster.spec
           bash scripts/build_deb.sh "$VERSION"
-          DEB_FILE="latster-media-displayer_${VERSION}_all.deb"
-          echo "deb_file=$DEB_FILE" >> "$GITHUB_OUTPUT"
+          DEB_FILE="latster-media-displayer_${VERSION}_amd64.deb"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "deb_file=$DEB_FILE" >> "$GITHUB_OUTPUT"
 
-      - name: Inspect .deb package
+      - name: Inspect and smoke-test .deb
         run: |
-          dpkg-deb --info "${{ steps.build.outputs.deb_file }}"
-          dpkg-deb --contents "${{ steps.build.outputs.deb_file }}"
-
-      - name: Install and smoke-test .deb
-        run: |
+          DEB_FILE="${{ steps.meta.outputs.deb_file }}"
+          dpkg-deb --info "$DEB_FILE"
+          dpkg-deb --contents "$DEB_FILE"
           sudo apt-get update
-          sudo apt-get install -y "./${{ steps.build.outputs.deb_file }}"
+          sudo apt-get install -y "./$DEB_FILE"
           test -x /usr/bin/latster-media-displayer
+          test -x /opt/latster/latster-media-displayer/latster-media-displayer
           test -f /usr/share/applications/latster-media-displayer.desktop
           test -f /usr/share/icons/hicolor/256x256/apps/latster-media-displayer.png
           test -f /usr/share/mime/packages/latster-media-displayer.xml
@@ -82,11 +100,105 @@ jobs:
 
           test -f "$TMP_DIR/cfg/latster-media-displayer/config.json"
           test -d "$TMP_DIR/data/latster-media-displayer/packs/ci-smoke"
-          QT_QPA_PLATFORM=offscreen python3 -m unittest discover -s tests -v
           sudo rm -rf "$TMP_DIR"
 
-      - name: Upload .deb to GitHub Release
+      - name: Upload Linux artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-deb
+          path: ${{ steps.meta.outputs.deb_file }}
+
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller
+
+      - name: Run unit tests
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          python -m unittest discover -s tests -v
+
+      - name: Build PyInstaller bundle
+        shell: pwsh
+        run: |
+          $version = "${{ github.ref_name }}".TrimStart("v")
+          python -c "from PIL import Image; Image.open('assets/latster_logo.png').save('packaging/latster_logo.ico', format='ICO', sizes=[(16,16),(32,32),(48,48),(64,64),(128,128),(256,256)])"
+          pyinstaller --noconfirm packaging/latster.spec
+          Compress-Archive -Path "dist\latster-media-displayer\*" -DestinationPath "dist\Latster-Media-Displayer-Windows-$version-portable.zip" -Force
+
+      - name: Build Inno Setup installer
+        shell: pwsh
+        run: |
+          $version = "${{ github.ref_name }}".TrimStart("v")
+          $iscc = Get-Command iscc -ErrorAction SilentlyContinue
+          if (-not $iscc) {
+            $candidate = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+            if (-not (Test-Path $candidate)) {
+              choco install innosetup -y --no-progress
+            }
+            $iscc = Get-Command iscc -ErrorAction SilentlyContinue
+            if (-not $iscc) { $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" }
+          } else {
+            $iscc = $iscc.Source
+          }
+          & $iscc "/DAppVersion=$version" packaging\windows.iss
+
+      - name: Smoke-test Windows bundle
+        shell: pwsh
+        run: |
+          $tmp = New-Item -ItemType Directory -Path "$env:TEMP\lmd_ci_$([guid]::NewGuid().ToString('N'))"
+          try {
+            $env:APPDATA = Join-Path $tmp "roaming"
+            $env:LOCALAPPDATA = Join-Path $tmp "local"
+            $env:QT_QPA_PLATFORM = "offscreen"
+            New-Item -ItemType Directory -Path $env:APPDATA, $env:LOCALAPPDATA -Force | Out-Null
+
+            & "dist\latster-media-displayer\latster-media-displayer.exe" --help | Out-Null
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+            $pack = Join-Path $tmp "win_ci.latster"
+            python -c "import json, zipfile; z=zipfile.ZipFile(r'$pack','w'); z.writestr('manifest.json', json.dumps({'format_version':1,'pack_name':'Win Smoke','apps':['media_displayer']})); z.writestr('media_displayer/config.json', json.dumps({'displays':[{'id':'w1','name':'Win','x':50,'y':50,'width':200,'height':150,'source_type':'none','source_path':''}]})); z.close()"
+            & "dist\latster-media-displayer\latster-media-displayer.exe" import $pack
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            if (-not (Test-Path (Join-Path $env:APPDATA "Latster\latster-media-displayer\config.json"))) { exit 1 }
+          } finally {
+            Remove-Item -Path $tmp -Recurse -Force -ErrorAction SilentlyContinue
+          }
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-artifacts
+          path: |
+            dist/Latster-Media-Displayer-Setup-*.exe
+            dist/Latster-Media-Displayer-Windows-*-portable.zip
+
+  release:
+    needs: [build-linux, build-windows]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-artifacts
+          merge-multiple: true
+
+      - name: Upload artifacts to GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          files: ${{ steps.build.outputs.deb_file }}
+          files: release-artifacts/*
           generate_release_notes: true

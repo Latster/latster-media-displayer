@@ -5,7 +5,7 @@ Priority: optional
 Architecture: amd64
 Maintainer: Latster <https://github.com/Latster/latster-media-displayer>
 Homepage: https://github.com/Latster/latster-media-displayer
-Depends: libgl1, libegl1, libxkbcommon-x11-0, libdbus-1-3, libxcb-cursor0, libxcb-icccm4, libxcb-image0, libxcb-keysyms1, libxcb-randr0, libxcb-render-util0, libxcb-shape0, libxcb-xinerama0, libx11-xcb1, libfontconfig1
+Depends: libgl1, libegl1, libxkbcommon0, libxkbcommon-x11-0, libdbus-1-3, libxcb-cursor0, libxcb-icccm4, libxcb-image0, libxcb-keysyms1, libxcb-randr0, libxcb-render-util0, libxcb-shape0, libxcb-xinerama0, libx11-xcb1, libfontconfig1
 Recommends: x11-utils
 Description: Desktop media display widgets for Linux
  Simple, lightweight desktop displays for images, GIFs, and folder slideshows.

@@ -91,7 +91,8 @@ class QtUiSmokeTests(unittest.TestCase):
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
 
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as raw_tmp:
+            tmp = os.path.realpath(raw_tmp)
             cfg = os.path.join(tmp, "cfg")
             data = os.path.join(tmp, "data")
             run = os.path.join(tmp, "run")

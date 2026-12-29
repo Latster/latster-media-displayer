@@ -25,7 +25,7 @@ from media_core.packs import (
 class PackTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        self.root = self.tmp.name
+        self.root = os.path.realpath(self.tmp.name)
         self.env_keys = ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "APPDATA", "LOCALAPPDATA")
         self.orig_env = {k: os.environ.get(k) for k in self.env_keys}
         self.cfg_home = os.path.join(self.root, "cfg")
@@ -139,14 +139,20 @@ class PackTests(unittest.TestCase):
         self.assertFalse(imported["pause_when_obscured"])
         self.assertEqual(len(imported["displays"]), 2)
 
-        pack_dir = os.path.join(packs_dir(), "crimson-pack")
-        self.assertEqual(res["pack_dir"], pack_dir)
+        pack_dir = os.path.realpath(os.path.join(packs_dir(), "crimson-pack"))
+        self.assertEqual(os.path.realpath(res["pack_dir"]), pack_dir)
         d1, d2 = imported["displays"]
         self.assertEqual(d1["source_type"], "file")
-        self.assertEqual(d1["source_path"], os.path.join(pack_dir, "media_displayer", "assets", "disp1", "hero.png"))
+        self.assertEqual(
+            os.path.realpath(d1["source_path"]),
+            os.path.realpath(os.path.join(pack_dir, "media_displayer", "assets", "disp1", "hero.png")),
+        )
         self.assertTrue(os.path.isfile(d1["source_path"]))
         self.assertEqual(d2["source_type"], "folder")
-        self.assertEqual(d2["source_path"], os.path.join(pack_dir, "media_displayer", "assets", "disp2"))
+        self.assertEqual(
+            os.path.realpath(d2["source_path"]),
+            os.path.realpath(os.path.join(pack_dir, "media_displayer", "assets", "disp2")),
+        )
         self.assertTrue(os.path.isdir(d2["source_path"]))
         self.assertTrue(os.path.isfile(os.path.join(d2["source_path"], "1.png")))
         self.assertTrue(os.path.isfile(os.path.join(d2["source_path"], "2.jpg")))

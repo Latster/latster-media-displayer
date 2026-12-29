@@ -28,6 +28,7 @@ APP_DIR="$STAGE/opt/latster/$APP_NAME"
 mkdir -p \
   "$STAGE/DEBIAN" \
   "$APP_DIR/media_core" \
+  "$APP_DIR/platform_api" \
   "$APP_DIR/assets" \
   "$STAGE/usr/bin" \
   "$STAGE/usr/share/applications" \
@@ -37,6 +38,7 @@ mkdir -p \
 install -m 0755 "$ROOT/latster-media-displayer.py" "$APP_DIR/latster-media-displayer.py"
 install -m 0644 "$ROOT/latster_settings.py" "$APP_DIR/latster_settings.py"
 install -m 0644 "$ROOT/media_core/"*.py "$APP_DIR/media_core/"
+install -m 0644 "$ROOT/platform_api/"*.py "$APP_DIR/platform_api/"
 install -m 0644 "$ROOT/assets/latster_logo.png" "$APP_DIR/assets/latster_logo.png"
 
 cat > "$STAGE/usr/bin/$APP_NAME" <<'EOF'

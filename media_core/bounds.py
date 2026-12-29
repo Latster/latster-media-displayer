@@ -1,6 +1,3 @@
-import os
-import re
-import subprocess
 from dataclasses import dataclass
 
 import gi
@@ -8,8 +5,7 @@ import gi
 gi.require_version("Gdk", "3.0")
 from gi.repository import Gdk
 
-DESKTOP_WIDGET_CLASSES = {"latster-music-widget", "conky"}
-OWN_WIDGET_CLASSES = {"latster-media-displayer", "latster media displayer"}
+from platform_api.desktop import detect_external_desktop_widgets as _platform_detect_widgets
 
 
 @dataclass(frozen=True)
@@ -124,32 +120,6 @@ def clamp_rect_to_bound(rect, bound, min_w=64, min_h=64):
     return Rect(int(x), int(y), int(w), int(h))
 
 
-def _query_x11_props(xid):
-    try:
-        res = subprocess.run(
-            ["xprop", "-id", str(int(xid)), "WM_CLASS", "_NET_WM_STATE", "WM_STATE"],
-            capture_output=True,
-            text=True,
-            timeout=0.4,
-        )
-        if res.returncode != 0:
-            return set(), set(), ""
-    except (OSError, subprocess.SubprocessError):
-        return set(), set(), ""
-    classes = set()
-    states = set()
-    wm_state = ""
-    for line in res.stdout.splitlines():
-        if line.startswith("WM_CLASS"):
-            classes.update(s.strip().lower() for s in re.findall(r'"([^"]*)"', line) if s.strip())
-        elif line.startswith("_NET_WM_STATE"):
-            rhs = line.split("=", 1)[1] if "=" in line else ""
-            states.update(tok.strip() for tok in rhs.split(",") if tok.strip())
-        elif "window state:" in line:
-            wm_state = line.split(":", 1)[1].strip().lower()
-    return classes, states, wm_state
-
-
 def _is_fullscreen_background(rect):
     for g in monitor_geometries():
         if rect.w >= g.w * 0.95 and rect.h >= g.h * 0.95 and overlap_area(rect, g) >= g.w * g.h * 0.9:
@@ -158,45 +128,11 @@ def _is_fullscreen_background(rect):
 
 
 def detect_external_desktop_widgets(own_xids=None):
-    own = set(own_xids or ())
-    screen = Gdk.Screen.get_default()
-    if screen is None:
-        return []
-    obstacles = []
-    try:
-        stack = screen.get_window_stack()
-    except Exception:
-        stack = []
-    for win in stack:
-        try:
-            xid = win.get_xid()
-        except Exception:
-            continue
-        if xid in own:
-            continue
-        try:
-            hint = win.get_type_hint()
-            if hint == Gdk.WindowTypeHint.DOCK:
-                continue
-            classes, states, wm_state = _query_x11_props(xid)
-            if classes & OWN_WIDGET_CLASSES:
-                continue
-            if wm_state in ("iconic", "withdrawn") or "_NET_WM_STATE_HIDDEN" in states:
-                continue
-            is_below = "_NET_WM_STATE_BELOW" in states
-            is_desktop_widget = is_below or bool(classes & DESKTOP_WIDGET_CLASSES)
-            if hint == Gdk.WindowTypeHint.DESKTOP:
-                is_desktop_widget = True
-            if not is_desktop_widget:
-                continue
-            ext = win.get_frame_extents()
-            r = Rect(ext.x, ext.y, ext.width, ext.height)
-            if r.w < 16 or r.h < 16 or _is_fullscreen_background(r):
-                continue
-            obstacles.append(r)
-        except Exception:
-            continue
-    return obstacles
+    return _platform_detect_widgets(
+        own_xids=own_xids,
+        rect_cls=Rect,
+        is_fullscreen_fn=_is_fullscreen_background,
+    )
 
 
 def all_obstacles(displays, exclude_id=None, own_xids=None, live_rects=None):

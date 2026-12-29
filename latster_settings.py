@@ -1,6 +1,5 @@
 import os
 import sys
-import webbrowser
 
 import gi
 
@@ -10,6 +9,8 @@ from gi.repository import Gdk, GdkPixbuf, GLib, Gtk
 
 from media_core.config import FIT_MODES, RANGES
 from media_core.packs import PackError, has_backup, pack_slug
+from platform_api.desktop import is_wayland, open_url
+from platform_api.paths import asset_path
 
 FIT_OPTIONS = [
     ("cover", "Cover (fill display, crop excess)"),
@@ -18,7 +19,7 @@ FIT_OPTIONS = [
     ("center", "Center (original size)"),
 ]
 
-WAYLAND = os.environ.get("XDG_SESSION_TYPE", "").lower() == "wayland"
+WAYLAND = is_wayland()
 WAYLAND_NOTE = (
     "Wayland: the built-in shortcut only fires while an X11 window has focus. "
     "Bind `latster-media-displayer.py toggle` in your desktop keyboard settings to use it everywhere."
@@ -28,15 +29,9 @@ MODIFIER_KEYS = {
     "Meta_L", "Meta_R", "Hyper_L", "Hyper_R", "ISO_Level3_Shift", "Caps_Lock", "Num_Lock",
 }
 
-_ROOT_DIR = os.path.dirname(os.path.realpath(__file__))
-
 
 def logo_path():
-    for rel in (os.path.join("assets", "latster_logo.png"), "latster_logo.png"):
-        candidate = os.path.join(_ROOT_DIR, rel)
-        if os.path.isfile(candidate):
-            return candidate
-    return None
+    return asset_path("latster_logo.png", anchor_file=__file__)
 
 
 def load_logo_pixbuf(size=24):
@@ -169,7 +164,6 @@ class SettingsWindow(Gtk.Window):
 
         self.set_default_size(680, 560)
         self.set_position(Gtk.WindowPosition.CENTER)
-        self.set_wmclass("latster-media-displayer", "Latster Media Displayer")
         win_icon = load_logo_pixbuf(48)
         if win_icon is not None:
             self.set_icon(win_icon)
@@ -480,10 +474,7 @@ class SettingsWindow(Gtk.Window):
         return outer
 
     def _open_url(self, url):
-        try:
-            Gtk.show_uri_on_window(self, url, Gdk.CURRENT_TIME)
-        except Exception:
-            webbrowser.open(url)
+        open_url(self, url)
 
     def _spin_for_display(self, key, step=1):
         lo, hi = RANGES[key]
@@ -804,6 +795,7 @@ class SettingsWindow(Gtk.Window):
             "ok": "Active: press this combination anytime to show or hide all displays.",
             "failed": "Could not register that shortcut (another app probably uses it).",
             "missing": "Install gir1.2-keybinder-3.0 for built-in shortcuts, then restart.",
+            "unsupported": "Global shortcuts are not available on this platform.",
         }
         self.hotkey_note.set_text(notes.get(self.app.hotkey_status, ""))
 

@@ -8,6 +8,8 @@ gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
 from gi.repository import Gdk, GLib, Gtk
 
+from platform_api.desktop import apply_below_layer, apply_desktop_widget_hints, window_native_id
+
 from .bounds import (
     Rect,
     clamp_rect_to_bound,
@@ -185,16 +187,11 @@ class DisplayWindow(Gtk.Window):
         self._grab_seat = None
 
         self.set_title(self.cfg["name"])
-        self.set_decorated(False)
         self.set_resizable(True)
-        self.set_skip_taskbar_hint(True)
-        self.set_skip_pager_hint(True)
         self.set_accept_focus(False)
         self.set_focus_on_map(False)
         self.set_app_paintable(True)
-        self.stick()
-        self.set_keep_below(True)
-        self.set_wmclass("latster-media-displayer", "Latster Media Displayer")
+        apply_desktop_widget_hints(self, is_overlay=False)
 
         geom = Gdk.Geometry()
         geom.min_width = 64
@@ -319,13 +316,7 @@ class DisplayWindow(Gtk.Window):
         return Rect(int(self.cfg["x"]), int(self.cfg["y"]), int(self.cfg["width"]), int(self.cfg["height"]))
 
     def window_xid(self):
-        win = self.get_window()
-        if win is not None and hasattr(win, "get_xid"):
-            try:
-                return win.get_xid()
-            except Exception:
-                return None
-        return None
+        return window_native_id(self)
 
     def _sync_empty_prompt(self):
         w = int(self.cfg["width"])
@@ -360,7 +351,7 @@ class DisplayWindow(Gtk.Window):
     def sync_visibility(self):
         if self.cfg.get("visible", True):
             self.show_all()
-            self.set_keep_below(True)
+            apply_below_layer(self)
             self.move(int(self.cfg["x"]), int(self.cfg["y"]))
             self._update_lock_ui()
             self._sync_empty_prompt()

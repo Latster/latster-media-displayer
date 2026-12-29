@@ -1,35 +1,30 @@
 #!/usr/bin/env python3
-import os
-
-os.environ["GDK_BACKEND"] = "x11"
-
 import argparse
-import signal
-import subprocess
+import os
 import sys
 import urllib.parse
 
 sys.dont_write_bytecode = not os.access(os.path.dirname(os.path.realpath(__file__)), os.W_OK)
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 
+from platform_api.desktop import (
+    HotkeyManager,
+    configure_display_backend,
+    ensure_desktop_entry,
+    install_signal_handlers,
+    resolve_autostart_exec,
+    window_native_id,
+)
+from platform_api.paths import APP_NAME
+from platform_api.single_instance import SingleInstanceServer, send_command
+
+configure_display_backend()
+
 import gi
 
 gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
-from gi.repository import Gdk, GLib, Gtk
-
-try:
-    gi.require_version("GLibUnix", "2.0")
-    from gi.repository import GLibUnix
-except Exception:
-    GLibUnix = None
-
-try:
-    gi.require_version("Keybinder", "3.0")
-    from gi.repository import Keybinder
-    Keybinder.init()
-except Exception:
-    Keybinder = None
+from gi.repository import GLib, Gtk
 
 from latster_settings import SettingsWindow, load_logo_pixbuf, logo_path
 from media_core.bounds import (
@@ -59,10 +54,6 @@ from media_core.packs import (
 )
 
 SCRIPT_PATH = os.path.realpath(__file__)
-SYSTEM_DESKTOP_FILE = "/usr/share/applications/latster-media-displayer.desktop"
-SYSTEM_BIN = "/usr/bin/latster-media-displayer"
-SYSTEM_ICON_NAME = "latster-media-displayer"
-PID_FILE = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "latster-media-displayer.pid")
 
 
 class LatsterMediaDisplayerApp:
@@ -72,7 +63,7 @@ class LatsterMediaDisplayerApp:
         self.settings_win = None
         self.overlay_win = None
         self.save_source = 0
-        self.bound_hotkey = None
+        self.hotkeys = HotkeyManager()
         self.hotkey_status = "off"
 
         icon = load_logo_pixbuf(48)
@@ -117,14 +108,10 @@ class LatsterMediaDisplayerApp:
             xid = win.window_xid()
             if xid is not None:
                 xids.add(xid)
-        if self.settings_win is not None:
-            w = self.settings_win.get_window()
-            if w is not None and hasattr(w, "get_xid"):
-                xids.add(w.get_xid())
-        if self.overlay_win is not None:
-            w = self.overlay_win.get_window()
-            if w is not None and hasattr(w, "get_xid"):
-                xids.add(w.get_xid())
+        for win in (self.settings_win, self.overlay_win):
+            xid = window_native_id(win)
+            if xid is not None:
+                xids.add(xid)
         return xids
 
     def _live_rects(self):
@@ -317,9 +304,7 @@ class LatsterMediaDisplayerApp:
         self._sync_settings_ui()
 
     def set_autostart_enabled(self, enabled):
-        use_system = SCRIPT_PATH.startswith("/opt/latster/") and os.path.isfile(SYSTEM_BIN)
-        target_exec = SYSTEM_BIN if use_system else SCRIPT_PATH
-        icon_val = SYSTEM_ICON_NAME if use_system else (logo_path() or "")
+        target_exec, icon_val = resolve_autostart_exec(SCRIPT_PATH, default_icon=logo_path() or "")
         ok = set_autostart(bool(enabled), target_exec, icon_path=icon_val)
         self.cfg["autostart"] = bool(enabled) if ok else self.cfg.get("autostart", False)
         self.schedule_save()
@@ -332,7 +317,7 @@ class LatsterMediaDisplayerApp:
             return
         any_visible = any(d.get("visible", True) for d in displays)
         target = not any_visible
-        for i, d in enumerate(displays):
+        for d in displays:
             d["visible"] = target
             win = self.windows.get(d["id"])
             if win is not None:
@@ -392,28 +377,23 @@ class LatsterMediaDisplayerApp:
             )
 
     def suspend_hotkey(self):
-        if self.bound_hotkey and Keybinder is not None:
-            try:
-                Keybinder.unbind(self.bound_hotkey)
-            except Exception:
-                pass
-        self.bound_hotkey = None
+        self.hotkeys.suspend()
 
     def apply_hotkey(self):
-        self.suspend_hotkey()
-        key = self.cfg.get("hotkey", "")
-        if not key:
-            self.hotkey_status = "off"
-        elif Keybinder is None:
-            self.hotkey_status = "missing"
-        else:
-            try:
-                ok = bool(Keybinder.bind(key, lambda *_: self.toggle_all_displays()))
-            except Exception:
-                ok = False
-            if ok:
-                self.bound_hotkey = key
-            self.hotkey_status = "ok" if ok else "failed"
+        self.hotkey_status = self.hotkeys.apply(self.cfg.get("hotkey", ""), self.toggle_all_displays)
+
+    def handle_command(self, cmd):
+        if cmd == "toggle":
+            self.toggle_all_displays()
+        elif cmd == "settings":
+            self.open_settings()
+        elif cmd == "new":
+            self.start_new_display_overlay()
+        elif cmd == "reload":
+            self.reload_from_disk()
+        elif cmd == "quit":
+            self.quit()
+        return False
 
     def quit(self, *_):
         self.suspend_hotkey()
@@ -425,106 +405,6 @@ class LatsterMediaDisplayerApp:
             win.destroy()
         self.windows.clear()
         Gtk.main_quit()
-
-
-def _ensure_desktop_entry():
-    if os.path.isfile(SYSTEM_DESKTOP_FILE):
-        return
-    data_home = os.environ.get("XDG_DATA_HOME") or os.path.join(os.path.expanduser("~"), ".local", "share")
-    apps_dir = os.path.join(data_home, "applications")
-    desktop_file = os.path.join(apps_dir, "latster-media-displayer.desktop")
-    icon_file = logo_path() or "latster"
-    launcher_present = os.path.isfile(os.path.join(apps_dir, "latster.desktop"))
-    lines = [
-        "[Desktop Entry]",
-        "Type=Application",
-        "Name=Latster Media Displayer",
-        "Comment=Latster desktop media display widgets",
-        f'Exec=python3 "{SCRIPT_PATH}"',
-        f"Icon={icon_file}",
-        "Terminal=false",
-        "Categories=Graphics;Utility;",
-        "StartupNotify=true",
-        "StartupWMClass=latster-media-displayer",
-    ]
-    if launcher_present:
-        lines.append("NoDisplay=true")
-    content = "\n".join(lines) + "\n"
-    try:
-        if os.path.isfile(desktop_file):
-            with open(desktop_file, encoding="utf-8") as f:
-                if f.read() == content:
-                    return
-        os.makedirs(apps_dir, exist_ok=True)
-        tmp = desktop_file + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            f.write(content)
-        os.replace(tmp, desktop_file)
-        subprocess.run(
-            ["update-desktop-database", apps_dir],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            timeout=2,
-        )
-    except Exception:
-        pass
-
-
-def _running_pid():
-    try:
-        with open(PID_FILE) as f:
-            pid = int(f.read().strip())
-        if pid == os.getpid():
-            return None
-        os.kill(pid, 0)
-        with open(f"/proc/{pid}/cmdline", "rb") as f:
-            if b"latster-media-displayer" not in f.read():
-                return None
-        return pid
-    except (OSError, ValueError):
-        return None
-
-
-def _write_pid():
-    try:
-        with open(PID_FILE, "w") as f:
-            f.write(str(os.getpid()))
-    except OSError:
-        pass
-
-
-def _remove_pid():
-    try:
-        with open(PID_FILE) as f:
-            if int(f.read().strip()) == os.getpid():
-                os.remove(PID_FILE)
-    except (OSError, ValueError):
-        pass
-
-
-def _signal_running(sig):
-    pid = _running_pid()
-    if pid is None:
-        return False
-    try:
-        os.kill(pid, sig)
-        return True
-    except OSError:
-        return False
-
-
-def _add_unix_signal(signum, callback):
-    if GLibUnix is not None:
-        try:
-            GLibUnix.signal_add(GLib.PRIORITY_DEFAULT, signum, callback, None)
-            return
-        except TypeError:
-            try:
-                GLibUnix.signal_add(GLib.PRIORITY_DEFAULT, signum, callback)
-                return
-            except TypeError:
-                pass
-    GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signum, callback)
 
 
 def _resolve_cli_pack_path(raw_target):
@@ -568,55 +448,37 @@ def main():
             return 1
         pname = res["manifest"].get("pack_name", "pack")
         print(f"Imported '{pname}' from {pack_file}")
-        if _signal_running(signal.SIGWINCH):
+        if send_command("reload", APP_NAME):
             return 0
         if not bare_pack:
             return 0
         args.command = "settings"
 
     if args.command == "quit":
-        _signal_running(signal.SIGTERM)
+        send_command("quit", APP_NAME)
         return 0
 
-    sig_map = {
-        "toggle": signal.SIGUSR1,
-        "settings": signal.SIGUSR2,
-        "new": signal.SIGHUP,
-    }
-    if args.command in sig_map and _signal_running(sig_map[args.command]):
+    if args.command in ("toggle", "settings", "new") and send_command(args.command, APP_NAME):
         return 0
-    if args.command is None and not args.background and _signal_running(signal.SIGUSR2):
+    if args.command is None and not args.background and send_command("settings", APP_NAME):
         return 0
 
-    GLib.set_prgname("latster-media-displayer")
+    GLib.set_prgname(APP_NAME)
     GLib.set_application_name("Latster Media Displayer")
-    _ensure_desktop_entry()
-    _write_pid()
+    ensure_desktop_entry(SCRIPT_PATH, icon_file=logo_path() or "")
+
     app = LatsterMediaDisplayerApp(
         open_settings_on_start=(not args.background and args.command != "new"),
         open_new_on_start=(args.command == "new"),
     )
-
-    def handle_sig(sig):
-        if sig == signal.SIGUSR1:
-            app.toggle_all_displays()
-        elif sig == signal.SIGUSR2:
-            app.open_settings()
-        elif sig == signal.SIGHUP:
-            app.start_new_display_overlay()
-        elif sig == signal.SIGWINCH:
-            app.reload_from_disk()
-        else:
-            app.quit()
-        return True
-
-    for sig in (signal.SIGUSR1, signal.SIGUSR2, signal.SIGHUP, signal.SIGWINCH, signal.SIGTERM, signal.SIGINT):
-        _add_unix_signal(sig, lambda *_args, s=sig: handle_sig(s))
+    ipc = SingleInstanceServer(APP_NAME, on_command=app.handle_command, dispatch=GLib.idle_add)
+    ipc.start()
+    install_signal_handlers(app.handle_command)
 
     try:
         Gtk.main()
     finally:
-        _remove_pid()
+        ipc.stop()
     return 0
 
 

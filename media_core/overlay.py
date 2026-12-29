@@ -7,6 +7,8 @@ gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
 from gi.repository import Gdk, Gtk
 
+from platform_api.desktop import apply_desktop_widget_hints
+
 from .bounds import (
     Rect,
     full_virtual_geometry,
@@ -46,13 +48,9 @@ class SelectionOverlay(Gtk.Window):
         self._grab_seat = None
 
         self.set_title("Latster Select Display Area")
-        self.set_decorated(False)
         self.set_resizable(False)
-        self.set_skip_taskbar_hint(True)
-        self.set_skip_pager_hint(True)
-        self.set_keep_above(True)
         self.set_app_paintable(True)
-        self.stick()
+        apply_desktop_widget_hints(self, is_overlay=True)
 
         visual = self.get_screen().get_rgba_visual()
         if visual is not None:

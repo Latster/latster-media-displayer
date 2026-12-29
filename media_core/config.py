@@ -2,7 +2,16 @@ import json
 import os
 import uuid
 
-APP_NAME = "latster-media-displayer"
+from platform_api.autostart import autostart_path, is_autostart_enabled, set_autostart
+from platform_api.paths import (
+    APP_NAME,
+    backups_dir,
+    config_dir as _config_dir,
+    config_path,
+    data_dir,
+    packs_dir,
+)
+
 FIT_MODES = ("cover", "contain", "stretch", "center")
 SOURCE_TYPES = ("none", "file", "folder")
 
@@ -27,78 +36,6 @@ GLOBAL_DEFAULTS = {
     "pause_when_obscured": True,
     "hotkey": "",
 }
-
-
-def _config_dir():
-    base = os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config")
-    return os.path.join(base, APP_NAME)
-
-
-def data_dir():
-    base = os.environ.get("XDG_DATA_HOME") or os.path.join(os.path.expanduser("~"), ".local", "share")
-    return os.path.join(base, APP_NAME)
-
-
-def packs_dir():
-    return os.path.join(data_dir(), "packs")
-
-
-def backups_dir():
-    return os.path.join(_config_dir(), "backups")
-
-
-def config_path():
-    return os.path.join(_config_dir(), "config.json")
-
-
-def autostart_path():
-    base = os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config")
-    return os.path.join(base, "autostart", f"{APP_NAME}.desktop")
-
-
-def is_autostart_enabled():
-    return os.path.isfile(autostart_path())
-
-
-def set_autostart(enabled, script_path, icon_path=""):
-    path = autostart_path()
-    if not enabled:
-        try:
-            if os.path.exists(path):
-                os.remove(path)
-            return True
-        except OSError:
-            return False
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    exec_line = (
-        f'Exec=python3 "{script_path}" --background'
-        if str(script_path).endswith(".py")
-        else f'Exec="{script_path}" --background'
-    )
-    lines = [
-        "[Desktop Entry]",
-        "Type=Application",
-        "Name=Latster Media Displayer",
-        "Comment=Desktop media display widgets",
-        exec_line,
-        f"Icon={icon_path}" if icon_path else "",
-        "Terminal=false",
-        "X-GNOME-Autostart-enabled=true",
-    ]
-    content = "\n".join(line for line in lines if line) + "\n"
-    tmp = path + ".tmp"
-    try:
-        with open(tmp, "w", encoding="utf-8") as f:
-            f.write(content)
-        os.replace(tmp, path)
-        return True
-    except OSError:
-        try:
-            if os.path.exists(tmp):
-                os.remove(tmp)
-        except OSError:
-            pass
-        return False
 
 
 def _clamp_int(val, lo, hi, fallback):

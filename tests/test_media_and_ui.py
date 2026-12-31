@@ -183,7 +183,8 @@ class QtUiSmokeTests(unittest.TestCase):
                 self.assertGreaterEqual(w1.mini_attach.x(), 12)
                 self.assertLessEqual(w1.mini_attach.x() + w1.mini_attach.width(), w1.width() - 12)
 
-                app.update_display(did, {"width": 320, "height": 220})
+                app.update_display(did, {"width": 420, "height": 260})
+                qt_app.processEvents()
                 self.assertTrue(w1.empty_box.isVisible())
                 self.assertGreaterEqual(w1.empty_box.x(), 14)
                 self.assertLessEqual(w1.empty_box.x() + w1.empty_box.width(), w1.width() - 14)

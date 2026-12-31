@@ -45,7 +45,7 @@ QPushButton#attach-primary {
     background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #e03131, stop:1 #991b1b);
     border: none;
     border-radius: 9px;
-    padding: 6px 12px;
+    padding: 5px 10px;
     color: #ffffff;
     font-weight: 700;
     font-size: 12px;
@@ -57,7 +57,7 @@ QPushButton#attach-secondary {
     background: rgba(255, 255, 255, 22);
     border: 1px solid rgba(255, 255, 255, 40);
     border-radius: 9px;
-    padding: 6px 12px;
+    padding: 5px 10px;
     color: #eef2f7;
     font-weight: 600;
     font-size: 12px;
@@ -240,8 +240,8 @@ class DisplayWindow(QWidget):
         self.empty_box.setObjectName("empty-card")
         self.empty_box.setMouseTracking(True)
         ev = QVBoxLayout(self.empty_box)
-        ev.setContentsMargins(14, 12, 14, 12)
-        ev.setSpacing(6)
+        ev.setContentsMargins(10, 10, 10, 10)
+        ev.setSpacing(5)
 
         self.empty_title = QLabel(self.cfg["name"], self.empty_box)
         self.empty_title.setObjectName("empty-title")

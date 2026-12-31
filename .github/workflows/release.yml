@@ -66,7 +66,8 @@ jobs:
           TMP_DIR="$(mktemp -d)"
           chmod 0777 "$TMP_DIR"
           python3 - <<PY
-          import json, os, zipfile
+          import base64, json, os, zipfile
+          png_bytes = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGN8YGjIwMDAxMDAwMDAAAAP8QFG+OrE8wAAAABJRU5ErkJggg==")
           pack = os.path.join("$TMP_DIR", "ci.latster")
           with zipfile.ZipFile(pack, "w") as zf:
               zf.writestr("manifest.json", json.dumps({
@@ -83,10 +84,11 @@ jobs:
                       "y": 80,
                       "width": 240,
                       "height": 160,
-                      "source_type": "none",
-                      "source_path": "",
+                      "source_type": "file",
+                      "source_path": "media_displayer/assets/ci1/test.png",
                   }]
               }))
+              zf.writestr("media_displayer/assets/ci1/test.png", png_bytes)
           PY
 
           sudo -u nobody env \
@@ -104,7 +106,7 @@ jobs:
             /usr/bin/latster-media-displayer import "$TMP_DIR/ci.latster"
 
           test -f "$TMP_DIR/cfg/latster-media-displayer/config.json"
-          test -d "$TMP_DIR/data/latster-media-displayer/packs/ci-smoke"
+          test -f "$TMP_DIR/data/latster-media-displayer/packs/ci-smoke/media_displayer/assets/ci1/test.png"
           sudo rm -rf "$TMP_DIR"
 
       - name: Upload Linux artifact
@@ -180,14 +182,14 @@ jobs:
             }
 
             $pack = Join-Path $tmp "win_ci.latster"
-            python -c "import json, zipfile; z=zipfile.ZipFile(r'$pack','w'); z.writestr('manifest.json', json.dumps({'format_version':1,'pack_name':'Win Smoke','apps':['media_displayer']})); z.writestr('media_displayer/config.json', json.dumps({'displays':[{'id':'w1','name':'Win','x':50,'y':50,'width':200,'height':150,'source_type':'none','source_path':''}]})); z.close()"
+            python -c "import base64, json, zipfile; png=base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGN8YGjIwMDAxMDAwMDAAAAP8QFG+OrE8wAAAABJRU5ErkJggg=='); z=zipfile.ZipFile(r'$pack','w'); z.writestr('manifest.json', json.dumps({'format_version':1,'pack_name':'Win Smoke','apps':['media_displayer']})); z.writestr('media_displayer/config.json', json.dumps({'displays':[{'id':'w1','name':'Win','x':50,'y':50,'width':200,'height':150,'source_type':'file','source_path':'media_displayer/assets/w1/test.png'}]})); z.writestr('media_displayer/assets/w1/test.png', png); z.close()"
             $p2 = Start-Process -FilePath $exe -ArgumentList @("import", $pack) -Wait -PassThru -RedirectStandardOutput (Join-Path $tmp "imp.out") -RedirectStandardError (Join-Path $tmp "imp.err")
             if ($p2.ExitCode -ne 0) {
               Get-Content (Join-Path $tmp "imp.err") -ErrorAction SilentlyContinue
               exit $p2.ExitCode
             }
             if (-not (Test-Path (Join-Path $env:APPDATA "Latster\latster-media-displayer\config.json"))) { exit 1 }
-            if (-not (Test-Path (Join-Path $env:LOCALAPPDATA "Latster\latster-media-displayer\packs\win-smoke"))) { exit 1 }
+            if (-not (Test-Path (Join-Path $env:LOCALAPPDATA "Latster\latster-media-displayer\packs\win-smoke\media_displayer\assets\w1\test.png"))) { exit 1 }
           } finally {
             Remove-Item -Path $tmp -Recurse -Force -ErrorAction SilentlyContinue
           }

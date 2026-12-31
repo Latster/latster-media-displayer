@@ -9,10 +9,12 @@ sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 
 from platform_api.desktop import (
     HotkeyManager,
+    compute_obscured_displays,
     configure_display_backend,
     ensure_desktop_entry,
     install_signal_handlers,
     resolve_autostart_exec,
+    shutdown_signal_handlers,
     window_native_id,
 )
 from platform_api.paths import APP_NAME
@@ -22,7 +24,7 @@ configure_display_backend()
 
 from PySide6.QtCore import QTimer
 from PySide6.QtGui import QIcon
-from PySide6.QtWidgets import QApplication, QFileDialog
+from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox
 
 from latster_settings import SettingsWindow, load_logo_pixmap, logo_path
 from media_core.bounds import (
@@ -73,6 +75,10 @@ class LatsterMediaDisplayerApp:
         self._save_timer.setInterval(350)
         self._save_timer.timeout.connect(self._flush_save)
 
+        self._obscure_timer = QTimer()
+        self._obscure_timer.setInterval(1200)
+        self._obscure_timer.timeout.connect(self._poll_obscured)
+
         icon_pm = load_logo_pixmap(48)
         if icon_pm is not None:
             self.qt_app.setWindowIcon(QIcon(icon_pm))
@@ -85,6 +91,12 @@ class LatsterMediaDisplayerApp:
             QTimer.singleShot(0, self.start_new_display_overlay)
         elif open_settings_on_start:
             QTimer.singleShot(0, self.open_settings)
+        elif not self.cfg.get("displays"):
+            QTimer.singleShot(0, self._quit_if_idle)
+
+    def _quit_if_idle(self):
+        if not self.cfg.get("displays") and self.settings_win is None and self.overlay_win is None:
+            self.quit()
 
     def _normalize_initial_displays(self):
         placed = []
@@ -145,6 +157,42 @@ class LatsterMediaDisplayerApp:
                 self.windows[did] = DisplayWindow(self, d)
             elif force_reload:
                 self.windows[did].update_from_config(d, reload_media_needed=True)
+        self._sync_obscure_timer()
+
+    def _sync_obscure_timer(self):
+        if not self.cfg.get("pause_when_obscured", True):
+            self._obscure_timer.stop()
+            for win in self.windows.values():
+                win.set_obscured(False)
+            return
+        need_poll = any(
+            win.isVisible() and win.cfg.get("visible", True) and win.media is not None and win.media.is_animated
+            for win in self.windows.values()
+        )
+        if need_poll:
+            if not self._obscure_timer.isActive():
+                self._obscure_timer.start()
+        else:
+            self._obscure_timer.stop()
+
+    def _poll_obscured(self):
+        if not self.cfg.get("pause_when_obscured", True):
+            self._sync_obscure_timer()
+            return
+        targets = {}
+        for did, win in self.windows.items():
+            if win.isVisible() and win.cfg.get("visible", True) and win.media is not None and win.media.is_animated:
+                r = win.current_rect()
+                targets[did] = (win.window_xid(), (r.x, r.y, r.w, r.h))
+        if not targets:
+            self._obscure_timer.stop()
+            return
+        display_xids = {win.window_xid() for win in self.windows.values() if win.window_xid() is not None}
+        obscured_ids = compute_obscured_displays(targets, own_xids=display_xids)
+        for did in targets:
+            win = self.windows.get(did)
+            if win is not None:
+                win.set_obscured(did in obscured_ids)
 
     def _find_display(self, disp_id):
         for idx, d in enumerate(self.cfg.get("displays", [])):
@@ -289,6 +337,7 @@ class LatsterMediaDisplayerApp:
         win = self.windows.get(disp_id)
         if win is not None:
             win.update_from_config(merged, reload_media_needed=reload_media_needed)
+        self._sync_obscure_timer()
         self.schedule_save()
         self._sync_settings_ui(disp_id)
 
@@ -306,11 +355,16 @@ class LatsterMediaDisplayerApp:
         if win is not None:
             win.close()
             win.deleteLater()
+        self._sync_obscure_timer()
         self.schedule_save()
         self._sync_settings_ui()
 
     def update_global(self, changes):
         self.cfg = sanitize_config({**self.cfg, **changes})
+        if "pause_when_obscured" in changes:
+            self._sync_obscure_timer()
+            for win in self.windows.values():
+                win._sync_anim_timer()
         self.schedule_save()
         self._sync_settings_ui()
 
@@ -333,6 +387,7 @@ class LatsterMediaDisplayerApp:
             win = self.windows.get(d["id"])
             if win is not None:
                 win.update_from_config(d)
+        self._sync_obscure_timer()
         self.schedule_save()
         self._sync_settings_ui()
 
@@ -383,6 +438,7 @@ class LatsterMediaDisplayerApp:
             self.quit()
 
     def quit(self):
+        self._obscure_timer.stop()
         self.suspend_hotkey()
         self._flush_pending_save()
         for win in list(self.windows.values()):
@@ -448,10 +504,20 @@ def main():
             res = import_latster_pack(pack_file)
         except PackError as exc:
             print(f"latster-media-displayer: {exc}", file=sys.stderr)
+            if bare_pack and os.environ.get("QT_QPA_PLATFORM") != "offscreen":
+                err_app = QApplication([APP_NAME])
+                err_app.setApplicationName("Latster Media Displayer")
+                err_app.setDesktopFileName(APP_NAME)
+                icon_pm = load_logo_pixmap(48)
+                if icon_pm is not None:
+                    err_app.setWindowIcon(QIcon(icon_pm))
+                QMessageBox.critical(None, "Pack import failed", str(exc))
             return 1
         pname = res["manifest"].get("pack_name", "pack")
         print(f"Imported '{pname}' from {pack_file}")
         if send_command("reload", APP_NAME):
+            if bare_pack:
+                send_command("settings", APP_NAME)
             return 0
         if not bare_pack:
             return 0
@@ -485,6 +551,7 @@ def main():
     try:
         return qt_app.exec()
     finally:
+        shutdown_signal_handlers(_sig_notifier)
         ipc.stop()
 
 

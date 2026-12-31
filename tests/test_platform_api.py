@@ -187,6 +187,56 @@ class DesktopHelpersTests(unittest.TestCase):
             self.assertIn(status, ("ok", "failed"))
             hk_win.suspend()
 
+    def test_linux_autostart_respects_system_bin_when_frozen(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": tmp}, clear=False), \
+                 mock.patch.object(autostart, "IS_WINDOWS", False), \
+                 mock.patch.object(autostart, "IS_MACOS", False), \
+                 mock.patch.object(paths, "IS_WINDOWS", False), \
+                 mock.patch.object(paths, "IS_MACOS", False), \
+                 mock.patch.object(paths, "IS_LINUX", True), \
+                 mock.patch.object(sys, "frozen", True, create=True), \
+                 mock.patch.object(sys, "executable", "/opt/latster/latster-media-displayer/latster-media-displayer"):
+                ok = autostart.set_autostart(True, "/usr/bin/latster-media-displayer", "latster-media-displayer")
+                self.assertTrue(ok)
+                with open(autostart.autostart_path("latster-media-displayer"), encoding="utf-8") as f:
+                    content = f.read()
+                self.assertIn("Exec=/usr/bin/latster-media-displayer --background", content)
+
+    def test_ensure_desktop_entry_nodisplay_with_launcher(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            apps = os.path.join(tmp, "applications")
+            os.makedirs(apps)
+            with open(os.path.join(apps, "latster.desktop"), "w", encoding="utf-8") as f:
+                f.write("[Desktop Entry]\nName=Latster\n")
+            with mock.patch.dict(os.environ, {"XDG_DATA_HOME": tmp}, clear=False), \
+                 mock.patch.object(desktop, "IS_LINUX", True), \
+                 mock.patch.object(desktop, "SYSTEM_DESKTOP_FILE", os.path.join(tmp, "missing.desktop")):
+                desktop.ensure_desktop_entry("/tmp/latster-media-displayer.py", "/tmp/logo.png")
+                df = os.path.join(apps, "latster-media-displayer.desktop")
+                self.assertTrue(os.path.isfile(df))
+                with open(df, encoding="utf-8") as f:
+                    content = f.read()
+                self.assertIn("NoDisplay=true", content)
+                self.assertIn("StartupWMClass=latster-media-displayer", content)
+                self.assertIn("%f", content)
+
+    def test_parse_windows_hotkey_and_occlusion_grid(self):
+        mods, vk = desktop._parse_windows_hotkey("Ctrl+Shift+PgUp")
+        self.assertEqual(mods, 0x0002 | 0x0004)
+        self.assertEqual(vk, 0x21)
+        self.assertTrue(desktop._rect_grid_covered((100, 100, 200, 200), [(0, 0, 500, 500)]))
+        self.assertTrue(
+            desktop._rect_grid_covered((100, 100, 200, 200), [(100, 100, 100, 200), (200, 100, 100, 200)])
+        )
+        self.assertFalse(desktop._rect_grid_covered((100, 100, 200, 200), [(100, 100, 50, 50)]))
+
+        with mock.patch.object(desktop, "_list_x11_client_xids", return_value=[101, 202]), \
+             mock.patch.object(desktop, "_query_x11_geometry", return_value=(50, 50, 400, 400)), \
+             mock.patch.object(desktop, "_query_x11_props", return_value=({"latster-media-displayer"}, set(), "normal", {"_NET_WM_WINDOW_TYPE_NORMAL"})):
+            obscured = desktop._compute_obscured_linux({"d1": (101, (100, 100, 200, 200))}, {101})
+            self.assertEqual(obscured, {"d1"})
+
 
 if __name__ == "__main__":
     unittest.main()

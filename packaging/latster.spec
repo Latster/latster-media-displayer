@@ -5,6 +5,16 @@ ROOT = os.path.abspath(os.path.join(SPECPATH, ".."))
 ASSETS_DIR = os.path.join(ROOT, "assets")
 ICO_PATH = os.path.join(SPECPATH, "latster_logo.ico")
 PNG_PATH = os.path.join(ASSETS_DIR, "latster_logo.png")
+if sys.platform.startswith("win") and not os.path.isfile(ICO_PATH) and os.path.isfile(PNG_PATH):
+    try:
+        from PIL import Image
+        Image.open(PNG_PATH).save(
+            ICO_PATH,
+            format="ICO",
+            sizes=[(16, 16), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)],
+        )
+    except Exception:
+        pass
 ICON_FILE = ICO_PATH if (sys.platform.startswith("win") and os.path.isfile(ICO_PATH)) else PNG_PATH
 
 EXCLUDES = [
@@ -47,6 +57,7 @@ EXCLUDES = [
 ]
 
 HIDDEN_IMPORTS = [
+    "PySide6.QtSvg",
     "latster_settings",
     "media_core",
     "media_core.bounds",

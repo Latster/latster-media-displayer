@@ -63,11 +63,6 @@ install_desktop_entry() {
   local root apps_dir icon_path
   root="$(cd "$HERE/.." && pwd)"
   apps_dir="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
-  if [ -f "$apps_dir/latster.desktop" ] || [ -f "$root/../latster-launcher/latster.py" ]; then
-    rm -f "$apps_dir/latster-media-displayer.desktop"
-    command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$apps_dir" >/dev/null 2>&1 || true
-    return 0
-  fi
   icon_path="$root/assets/latster_logo.png"
   mkdir -p "$apps_dir"
   cat > "$apps_dir/latster-media-displayer.desktop" <<EOF
@@ -75,14 +70,15 @@ install_desktop_entry() {
 Type=Application
 Name=Latster Media Displayer
 Comment=Latster desktop media display widgets
-Exec=python3 "$APP"
+Exec=python3 "$APP" %f
 Icon=$icon_path
 Terminal=false
 Categories=Graphics;Utility;
+MimeType=application/x-latster;
 StartupNotify=true
 StartupWMClass=latster-media-displayer
 EOF
-  if [ -f "$apps_dir/latster.desktop" ]; then
+  if [ -f "$apps_dir/latster.desktop" ] || [ -f "/usr/share/applications/latster.desktop" ] || [ -f "$root/../latster-launcher/latster.py" ]; then
     printf 'NoDisplay=true\n' >> "$apps_dir/latster-media-displayer.desktop"
   fi
   command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$apps_dir" >/dev/null 2>&1 || true

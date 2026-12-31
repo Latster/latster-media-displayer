@@ -2,8 +2,8 @@ import math
 import os
 import re
 
-from PySide6.QtCore import QRectF, Qt
-from PySide6.QtGui import QGuiApplication, QImage, QImageReader, QPainter, QPixmap
+from PySide6.QtCore import QRectF, QSize, Qt
+from PySide6.QtGui import QGuiApplication, QImage, QImageIOHandler, QImageReader, QPainter, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 
 try:
@@ -91,6 +91,16 @@ def compute_draw_box(src_w, src_h, dst_w, dst_h, fit_mode):
 def _pil_to_qimage(pil_img, dst_w, dst_h, fit_mode, fast=False):
     dst_w = max(1, int(dst_w))
     dst_h = max(1, int(dst_h))
+    src_w, src_h = pil_img.size
+    if src_w <= 0 or src_h <= 0:
+        return None
+    if fit_mode == "center":
+        crop_w = min(src_w, dst_w)
+        crop_h = min(src_h, dst_h)
+        if crop_w < src_w or crop_h < src_h:
+            sx1 = (src_w - crop_w) // 2
+            sy1 = (src_h - crop_h) // 2
+            pil_img = pil_img.crop((sx1, sy1, sx1 + crop_w, sy1 + crop_h))
     rgba = pil_img.convert("RGBA")
     src_w, src_h = rgba.size
     if src_w <= 0 or src_h <= 0:
@@ -167,11 +177,15 @@ def _load_static_qimage(path, dst_w, dst_h, fit_mode):
     reader = QImageReader(path)
     reader.setAutoTransform(True)
     orig = reader.size()
+    xform = reader.transformation()
+    rotated = bool(xform & QImageIOHandler.Transformation.TransformationRotate90)
     if orig.isValid() and fit_mode != "center":
-        _, _, dw, dh = compute_draw_box(orig.width(), orig.height(), dst_w, dst_h, fit_mode)
+        eff_w = orig.height() if rotated else orig.width()
+        eff_h = orig.width() if rotated else orig.height()
+        _, _, dw, dh = compute_draw_box(eff_w, eff_h, dst_w, dst_h, fit_mode)
         tw, th = max(1, int(math.ceil(dw))), max(1, int(math.ceil(dh)))
-        if tw < orig.width() and th < orig.height():
-            reader.setScaledSize(reader.size().scaled(tw, th, Qt.AspectRatioMode.IgnoreAspectRatio))
+        if tw < eff_w and th < eff_h:
+            reader.setScaledSize(QSize(th, tw) if rotated else QSize(tw, th))
     qimg = reader.read()
     return _qimage_to_target(qimg, dst_w, dst_h, fit_mode)
 
@@ -207,7 +221,8 @@ class CachedAnimationMedia:
         self.path = path
         self.frames = frames
         self.delays = delays
-        self._pixmaps = {}
+        self._cached_index = -1
+        self._cached_pixmap = None
         self.index = 0
         self.is_animated = len(frames) > 1
 
@@ -217,11 +232,10 @@ class CachedAnimationMedia:
     def current_pixmap(self):
         if not self.frames or QGuiApplication.instance() is None:
             return None
-        pm = self._pixmaps.get(self.index)
-        if pm is None:
-            pm = QPixmap.fromImage(self.frames[self.index])
-            self._pixmaps[self.index] = pm
-        return pm
+        if self._cached_index != self.index or self._cached_pixmap is None:
+            self._cached_pixmap = QPixmap.fromImage(self.frames[self.index])
+            self._cached_index = self.index
+        return self._cached_pixmap
 
     def next_delay_ms(self):
         if not self.is_animated:
@@ -237,7 +251,8 @@ class CachedAnimationMedia:
     def release(self):
         self.frames = []
         self.delays = []
-        self._pixmaps.clear()
+        self._cached_index = -1
+        self._cached_pixmap = None
 
 
 class StreamingPilAnimationMedia:

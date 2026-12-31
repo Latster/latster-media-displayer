@@ -303,6 +303,58 @@ class PackTests(unittest.TestCase):
         with self.assertRaises(PackError):
             revert_last_pack()
 
+    def test_windows_backslash_archive_and_drive_letter_rejection(self):
+        img_path = os.path.join(self.root, "win.png")
+        self._make_image(img_path, (30, 180, 90))
+        win_pack = os.path.join(self.root, "win_sep.latster")
+        with zipfile.ZipFile(win_pack, "w") as zf:
+            zf.writestr("manifest.json", json.dumps({"format_version": 1, "pack_name": "Win Pack"}))
+            zf.writestr("media_displayer\\config.json", json.dumps({
+                "displays": [{
+                    "id": "d1",
+                    "name": "Win",
+                    "source_type": "file",
+                    "source_path": "media_displayer\\assets\\d1\\win.png",
+                }]
+            }))
+            zf.write(img_path, arcname="media_displayer\\assets\\d1\\win.png")
+
+        res = import_pack(win_pack)
+        self.assertEqual(len(res["config"]["displays"]), 1)
+        self.assertTrue(os.path.isfile(res["config"]["displays"][0]["source_path"]))
+
+        drive_pack = os.path.join(self.root, "drive.latster")
+        with zipfile.ZipFile(drive_pack, "w") as zf:
+            zf.writestr("manifest.json", json.dumps({"format_version": 1, "pack_name": "Drive"}))
+            zf.writestr("media_displayer/config.json", json.dumps({"displays": []}))
+            zf.writestr("C:\\evil.txt", "bad")
+        with self.assertRaises(PackError):
+            import_pack(drive_pack)
+
+    def test_stale_pack_pruning(self):
+        img1 = os.path.join(self.root, "a.png")
+        img2 = os.path.join(self.root, "b.png")
+        self._make_image(img1, (200, 10, 10))
+        self._make_image(img2, (10, 10, 200))
+
+        p1 = os.path.join(self.root, "p1.latster")
+        p2 = os.path.join(self.root, "p2.latster")
+        export_pack({"displays": [{"id": "d1", "source_type": "file", "source_path": img1}]}, p1, "Pack One")
+        export_pack({"displays": [{"id": "d2", "source_type": "file", "source_path": img2}]}, p2, "Pack Two")
+
+        import_pack(p1)
+        d_one = os.path.join(packs_dir(), "pack-one")
+        self.assertTrue(os.path.isdir(d_one))
+
+        import_pack(p2)
+        d_two = os.path.join(packs_dir(), "pack-two")
+        self.assertTrue(os.path.isdir(d_two))
+        self.assertTrue(os.path.isdir(d_one))
+
+        revert_last_pack()
+        self.assertTrue(os.path.isdir(d_one))
+        self.assertFalse(os.path.exists(d_two))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -107,12 +107,16 @@ def _set_linux_autostart(enabled, script_path, icon_path, app_name):
         except OSError:
             return False
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    if getattr(sys, "frozen", False):
-        exec_line = f'Exec="{sys.executable}" --background'
-    elif str(script_path).endswith(".py"):
-        exec_line = f'Exec=python3 "{script_path}" --background'
+    target = str(script_path or "")
+    if target.endswith(".py"):
+        exec_line = f'Exec=python3 "{target}" --background'
+    elif target:
+        exec_line = f'Exec="{target}" --background' if " " in target else f"Exec={target} --background"
+    elif getattr(sys, "frozen", False):
+        exe = sys.executable
+        exec_line = f'Exec="{exe}" --background' if " " in exe else f"Exec={exe} --background"
     else:
-        exec_line = f'Exec="{script_path}" --background'
+        exec_line = f'Exec=python3 "{script_path}" --background'
     lines = [
         "[Desktop Entry]",
         "Type=Application",

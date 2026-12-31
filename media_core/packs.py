@@ -1,5 +1,6 @@
 from datetime import datetime
 import json
+import ntpath
 import os
 import posixpath
 import re
@@ -43,30 +44,43 @@ def _safe_id(raw_id, fallback="display"):
     return cleaned[:32] or fallback
 
 
-def _validate_member_name(name):
-    if not name or "\x00" in name or "\\" in name or name.startswith("/"):
-        raise PackError(f"Unsafe archive path: {name!r}")
-    parts = name.split("/")
+def _normalize_rel_zip_path(name, err_label):
+    if not name or "\x00" in name:
+        raise PackError(f"{err_label}: {name!r}")
+    drive, _ = ntpath.splitdrive(name)
+    if drive or name.startswith(("/", "\\")):
+        raise PackError(f"{err_label}: {name!r}")
+    fwd = name.replace("\\", "/")
+    parts = [part for part in fwd.split("/") if part]
     if any(part == ".." for part in parts):
         raise PackError(f"Path traversal detected in archive: {name!r}")
-    norm = posixpath.normpath(name)
-    if norm.startswith("..") or norm.startswith("/"):
-        raise PackError(f"Unsafe normalized archive path: {name!r}")
+    norm = posixpath.normpath(fwd)
+    if norm in ("", ".") or norm.startswith("..") or norm.startswith("/"):
+        raise PackError(f"{err_label}: {name!r}")
     return norm
 
 
+def _validate_member_name(name):
+    return _normalize_rel_zip_path(name, "Unsafe archive path")
+
+
 def _validate_archive_members(zf):
+    by_norm = {}
     for info in zf.infolist():
         if stat.S_ISLNK(info.external_attr >> 16):
             raise PackError(f"Symbolic links are not allowed in packs: {info.filename!r}")
         orig_name = getattr(info, "orig_filename", info.filename)
         _validate_member_name(orig_name)
-        _validate_member_name(info.filename)
+        norm = _validate_member_name(info.filename)
+        if not info.is_dir():
+            by_norm[norm] = info
+    return by_norm
 
 
-def _read_json_member(zf, member_name):
+def _read_json_member(zf, member_name, by_norm=None):
+    target = by_norm.get(member_name, member_name) if by_norm is not None else member_name
     try:
-        raw = zf.read(member_name)
+        raw = zf.read(target)
     except KeyError:
         raise PackError(f"Missing required archive entry: {member_name}")
     try:
@@ -81,11 +95,7 @@ def _read_json_member(zf, member_name):
 def _resolve_pack_asset_path(pack_root, rel_path):
     if not isinstance(rel_path, str) or not rel_path.strip():
         return ""
-    if "\x00" in rel_path or "\\" in rel_path or rel_path.startswith("/"):
-        raise PackError(f"Invalid relative media path in pack config: {rel_path!r}")
-    norm = posixpath.normpath(rel_path)
-    if norm in (".", "") or norm.startswith("..") or norm.startswith("/"):
-        raise PackError(f"Unsafe relative media path in pack config: {rel_path!r}")
+    norm = _normalize_rel_zip_path(rel_path, "Invalid relative media path in pack config")
     if norm == "assets" or norm.startswith("assets/"):
         candidate = os.path.join(pack_root, "media_displayer", *norm.split("/"))
     elif norm.startswith("media_displayer/"):
@@ -149,6 +159,50 @@ def backup_current_config(current_cfg=None):
     return dest
 
 
+def _referenced_source_paths(cfg):
+    paths = []
+    if not isinstance(cfg, dict):
+        return paths
+    for d in cfg.get("displays", []):
+        if isinstance(d, dict) and d.get("source_type") in ("file", "folder") and d.get("source_path"):
+            paths.append(os.path.realpath(d["source_path"]))
+    return paths
+
+
+def cleanup_unused_packs(active_cfg=None):
+    pdir = packs_dir()
+    if not os.path.isdir(pdir):
+        return
+    refs = list(_referenced_source_paths(active_cfg if active_cfg is not None else load_config()))
+    for bpath in list_backups():
+        try:
+            with open(bpath, encoding="utf-8") as f:
+                refs.extend(_referenced_source_paths(json.load(f)))
+        except (OSError, ValueError):
+            pass
+    try:
+        entries = list(os.listdir(pdir))
+    except OSError:
+        return
+    for name in entries:
+        if name.startswith("."):
+            continue
+        full = os.path.join(pdir, name)
+        if not os.path.isdir(full):
+            continue
+        real_full = os.path.realpath(full)
+        in_use = False
+        for ref in refs:
+            try:
+                if os.path.commonpath([real_full, ref]) == real_full:
+                    in_use = True
+                    break
+            except ValueError:
+                continue
+        if not in_use:
+            shutil.rmtree(full, ignore_errors=True)
+
+
 def revert_last_pack(current_cfg=None):
     bpath = latest_backup_path()
     if not bpath:
@@ -168,6 +222,7 @@ def revert_last_pack(current_cfg=None):
         os.remove(bpath)
     except OSError:
         pass
+    cleanup_unused_packs(restored)
     return restored
 
 
@@ -261,8 +316,8 @@ def import_pack(pack_path, current_cfg=None):
 
     try:
         with zipfile.ZipFile(pack_path, "r") as zf:
-            _validate_archive_members(zf)
-            manifest = _read_json_member(zf, "manifest.json")
+            by_norm = _validate_archive_members(zf)
+            manifest = _read_json_member(zf, "manifest.json", by_norm)
 
             fv = manifest.get("format_version")
             if isinstance(fv, bool) or not isinstance(fv, int) or fv != FORMAT_VERSION:
@@ -276,7 +331,7 @@ def import_pack(pack_path, current_cfg=None):
             if apps is not None and not isinstance(apps, list):
                 raise PackError("Invalid apps field in manifest.json")
 
-            pack_cfg_raw = _read_json_member(zf, "media_displayer/config.json")
+            pack_cfg_raw = _read_json_member(zf, "media_displayer/config.json", by_norm)
 
             slug = pack_slug(pname)
             target_root = os.path.join(packs_dir(), slug)
@@ -349,6 +404,7 @@ def import_pack(pack_path, current_cfg=None):
     new_cfg = sanitize_config(merged_raw)
     if not save_config(new_cfg):
         raise PackError("Failed to save imported configuration.")
+    cleanup_unused_packs(new_cfg)
 
     return {
         "manifest": manifest,

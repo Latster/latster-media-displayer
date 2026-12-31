@@ -1,4 +1,5 @@
 import os
+import sys
 
 from PySide6.QtCore import QEvent, QRectF, Qt, Signal
 from PySide6.QtGui import (
@@ -13,6 +14,7 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import (
     QAbstractButton,
     QAbstractSpinBox,
+    QButtonGroup,
     QComboBox,
     QDialog,
     QDialogButtonBox,
@@ -23,8 +25,6 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
-    QListWidget,
-    QListWidgetItem,
     QMainWindow,
     QMessageBox,
     QPushButton,
@@ -49,9 +49,14 @@ FIT_OPTIONS = [
 ]
 
 WAYLAND = is_wayland()
+_WAYLAND_CMD = (
+    "latster-media-displayer toggle"
+    if getattr(sys, "frozen", False) or os.path.realpath(__file__).startswith("/opt/latster/")
+    else "latster-media-displayer.py toggle"
+)
 WAYLAND_NOTE = (
     "Wayland: the built-in shortcut only fires while an X11 window has focus. "
-    "Bind `latster-media-displayer.py toggle` in your desktop keyboard settings to use it everywhere."
+    f"Bind `{_WAYLAND_CMD}` in your desktop keyboard settings to use it everywhere."
 )
 
 
@@ -87,25 +92,26 @@ QWidget#sidebar-pane {
     min-width: 184px;
     max-width: 184px;
 }
-QListWidget#nav-list {
+QPushButton.nav-tab {
     background: transparent;
     border: none;
-    padding: 10px 8px;
-    outline: none;
-}
-QListWidget#nav-list::item {
     border-radius: 10px;
     padding: 10px 12px;
-    margin: 2px 0;
+    min-height: 18px;
+    text-align: left;
     color: rgba(238, 242, 247, 165);
     font-weight: 600;
 }
-QListWidget#nav-list::item:selected {
+QPushButton.nav-tab:checked,
+QPushButton.nav-tab:checked:hover {
     background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 rgba(224, 49, 49, 60), stop:1 rgba(153, 27, 27, 38));
+    border: none;
     color: #eef2f7;
 }
-QListWidget#nav-list::item:hover:!selected {
+QPushButton.nav-tab:hover:!checked {
     background: rgba(255, 255, 255, 14);
+    border: none;
+    color: #eef2f7;
 }
 QScrollArea, QScrollArea > QWidget > QWidget, QWidget#page-content {
     background: #11141c;
@@ -343,11 +349,24 @@ class SettingsWindow(QMainWindow):
         sv.setContentsMargins(0, 0, 0, 0)
         sv.setSpacing(0)
 
-        self.nav_list = QListWidget(side_box)
-        self.nav_list.setObjectName("nav-list")
-        for label in ("Displays", "Settings", "Theme Packs", "About Latster"):
-            self.nav_list.addItem(QListWidgetItem(label))
-        sv.addWidget(self.nav_list, 1)
+        self.nav_pane = QWidget(side_box)
+        nl = QVBoxLayout(self.nav_pane)
+        nl.setContentsMargins(8, 10, 8, 10)
+        nl.setSpacing(4)
+        self.nav_group = QButtonGroup(self)
+        self.nav_group.setExclusive(True)
+        self.nav_buttons = []
+        for idx, label in enumerate(("Displays", "Settings", "Theme Packs", "About Latster")):
+            btn = QPushButton(label, self.nav_pane)
+            btn.setCheckable(True)
+            btn.setProperty("class", "nav-tab")
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+            self.nav_group.addButton(btn, idx)
+            nl.addWidget(btn)
+            self.nav_buttons.append(btn)
+        nl.addStretch(1)
+        sv.addWidget(self.nav_pane, 1)
 
         tips = QLabel("New Display to drag & click\nDrag edges to resize\nRight-click display for menu", side_box)
         tips.setProperty("class", "dim-label")
@@ -362,8 +381,9 @@ class SettingsWindow(QMainWindow):
         self.stack.addWidget(self._packs_page())
         self.stack.addWidget(self._about_page())
 
-        self.nav_list.currentRowChanged.connect(self.stack.setCurrentIndex)
-        self.nav_list.setCurrentRow(0)
+        self.nav_group.idClicked.connect(self.stack.setCurrentIndex)
+        self.nav_buttons[0].setChecked(True)
+        self.stack.setCurrentIndex(0)
 
         body.addWidget(side_box)
         body.addWidget(self.stack, 1)
@@ -475,14 +495,8 @@ class SettingsWindow(QMainWindow):
         rb_l = QHBoxLayout(rate_box)
         rb_l.setContentsMargins(0, 0, 0, 0)
         rb_l.setSpacing(6)
-        self.spin_mins = QSpinBox(rate_box)
-        self.spin_mins.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.PlusMinus)
-        self.spin_mins.setRange(*RANGES["interval_minutes"])
-        self.spin_mins.valueChanged.connect(self._on_rate_changed)
-        self.spin_secs = QSpinBox(rate_box)
-        self.spin_secs.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.PlusMinus)
-        self.spin_secs.setRange(*RANGES["interval_seconds"])
-        self.spin_secs.valueChanged.connect(self._on_rate_changed)
+        self.spin_mins = self._make_spinbox(*RANGES["interval_minutes"], on_change=self._on_rate_changed, parent=rate_box)
+        self.spin_secs = self._make_spinbox(*RANGES["interval_seconds"], on_change=self._on_rate_changed, parent=rate_box)
         rb_l.addWidget(self.spin_mins)
         rb_l.addWidget(QLabel("min", rate_box))
         rb_l.addWidget(self.spin_secs)
@@ -548,25 +562,21 @@ class SettingsWindow(QMainWindow):
             lambda _i: self._push_global("default_fit_mode", self.combo_def_fit.currentData())
         )
 
-        self.spin_def_radius = QSpinBox()
-        self.spin_def_radius.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.PlusMinus)
-        self.spin_def_radius.setRange(*RANGES["corner_radius"])
-        self.spin_def_radius.valueChanged.connect(
-            lambda val: self._push_global("default_corner_radius", int(val))
+        self.spin_def_radius = self._make_spinbox(
+            *RANGES["corner_radius"],
+            on_change=lambda val: self._push_global("default_corner_radius", int(val)),
         )
 
         def_rate_box = QWidget()
         dr_l = QHBoxLayout(def_rate_box)
         dr_l.setContentsMargins(0, 0, 0, 0)
         dr_l.setSpacing(6)
-        self.spin_def_mins = QSpinBox(def_rate_box)
-        self.spin_def_mins.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.PlusMinus)
-        self.spin_def_mins.setRange(*RANGES["interval_minutes"])
-        self.spin_def_mins.valueChanged.connect(self._on_def_rate_changed)
-        self.spin_def_secs = QSpinBox(def_rate_box)
-        self.spin_def_secs.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.PlusMinus)
-        self.spin_def_secs.setRange(*RANGES["interval_seconds"])
-        self.spin_def_secs.valueChanged.connect(self._on_def_rate_changed)
+        self.spin_def_mins = self._make_spinbox(
+            *RANGES["interval_minutes"], on_change=self._on_def_rate_changed, parent=def_rate_box
+        )
+        self.spin_def_secs = self._make_spinbox(
+            *RANGES["interval_seconds"], on_change=self._on_def_rate_changed, parent=def_rate_box
+        )
         dr_l.addWidget(self.spin_def_mins)
         dr_l.addWidget(QLabel("min", def_rate_box))
         dr_l.addWidget(self.spin_def_secs)
@@ -574,10 +584,15 @@ class SettingsWindow(QMainWindow):
 
         hotkey_row = self._hotkey_row()
 
+        pause_note = (
+            "Reduces CPU usage when windows cover a display (Wayland tracks XWayland and minimized windows)"
+            if WAYLAND
+            else "Reduces CPU usage when windows cover a display"
+        )
         return self._page([
             "Startup & Performance",
             ("Start on desktop startup", self.sw_autostart, "Automatically restore displays when you log in"),
-            ("Pause GIFs when covered", self.sw_pause_obscured, "Reduces CPU usage when windows cover a display"),
+            ("Pause GIFs when covered", self.sw_pause_obscured, pause_note),
             "Defaults for New Displays",
             ("Default fit mode", self.combo_def_fit),
             ("Default corner radius (px)", self.spin_def_radius),
@@ -666,14 +681,19 @@ class SettingsWindow(QMainWindow):
         scroll.setWidget(container)
         return scroll
 
-    def _spin_for_display(self, key, step=1):
-        lo, hi = RANGES[key]
-        w = QSpinBox()
+    def _make_spinbox(self, lo, hi, step=1, on_change=None, parent=None):
+        w = QSpinBox(parent)
         w.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.PlusMinus)
+        w.setKeyboardTracking(False)
         w.setRange(lo, hi)
         w.setSingleStep(step)
-        w.valueChanged.connect(lambda val: self._push_disp(key, int(val)))
+        if on_change is not None:
+            w.valueChanged.connect(on_change)
         return w
+
+    def _spin_for_display(self, key, step=1):
+        lo, hi = RANGES[key]
+        return self._make_spinbox(lo, hi, step=step, on_change=lambda val: self._push_disp(key, int(val)))
 
     def _current_display(self):
         displays = self.app.cfg.get("displays", [])

@@ -13,7 +13,7 @@ from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QApplication
 
 from media_core.bounds import Rect, resolve_creation_drag, resolve_move, resolve_resize
-from media_core.media import StreamingPilAnimationMedia, list_folder_images, load_media
+from media_core.media import CachedAnimationMedia, StreamingPilAnimationMedia, list_folder_images, load_media
 
 
 def _ensure_qt_app():
@@ -82,6 +82,44 @@ class MediaTests(unittest.TestCase):
         self.assertTrue(stream.advance())
         stream.release()
 
+    def test_exif_qimage_fallback_and_center_crop(self):
+        _ensure_qt_app()
+        rot_jpg = os.path.join(self.root, "rot.jpg")
+        img = Image.new("RGB", (200, 100), (220, 40, 40))
+        exif = img.getexif()
+        exif[274] = 6
+        img.save(rot_jpg, exif=exif)
+
+        from unittest import mock
+        from media_core import media as media_mod
+        with mock.patch.object(media_mod, "Image", None):
+            m = load_media(rot_jpg, 50, 100, "contain")
+            self.assertIsNotNone(m)
+            q = m.current_image()
+            self.assertEqual((q.width(), q.height()), (50, 100))
+            m.release()
+
+        big_png = os.path.join(self.root, "big.png")
+        Image.new("RGB", (800, 600), (10, 120, 200)).save(big_png)
+        cm = load_media(big_png, 120, 90, "center")
+        self.assertEqual((cm.current_image().width(), cm.current_image().height()), (120, 90))
+        cm.release()
+
+    def test_cached_animation_single_pixmap(self):
+        _ensure_qt_app()
+        from PySide6.QtGui import QImage
+        f0 = QImage(32, 32, QImage.Format.Format_ARGB32_Premultiplied)
+        f1 = QImage(32, 32, QImage.Format.Format_ARGB32_Premultiplied)
+        cam = CachedAnimationMedia("a.gif", [f0, f1], [80, 80])
+        p0 = cam.current_pixmap()
+        self.assertIsNotNone(p0)
+        self.assertEqual(cam._cached_index, 0)
+        cam.advance()
+        p1 = cam.current_pixmap()
+        self.assertIsNotNone(p1)
+        self.assertEqual(cam._cached_index, 1)
+        cam.release()
+
 
 class QtUiSmokeTests(unittest.TestCase):
     def test_app_windows_and_pack_lifecycle(self):
@@ -113,8 +151,43 @@ class QtUiSmokeTests(unittest.TestCase):
                 app = mod.LatsterMediaDisplayerApp(qt_app, open_settings_on_start=True, open_new_on_start=False)
                 app.open_settings()
                 self.assertIsNotNone(app.settings_win)
+                qt_app.processEvents()
+                btns = app.settings_win.nav_buttons
+                self.assertEqual(len(btns), 4)
+                for i, btn in enumerate(btns):
+                    self.assertGreaterEqual(btn.height(), 32)
+                    if i > 0:
+                        prev = btns[i - 1]
+                        self.assertGreaterEqual(btn.y(), prev.y() + prev.height())
+                btns[2].click()
+                self.assertEqual(app.settings_win.stack.currentIndex(), 2)
+                btns[0].click()
+                self.assertEqual(app.settings_win.stack.currentIndex(), 0)
+                self.assertFalse(app.settings_win.spin_w.keyboardTracking())
+                self.assertFalse(app.settings_win.spin_h.keyboardTracking())
+                self.assertFalse(app.settings_win.spin_radius.keyboardTracking())
+                self.assertFalse(app.settings_win.spin_secs.keyboardTracking())
+                self.assertFalse(app.settings_win.spin_def_secs.keyboardTracking())
 
-                did = app.create_display(Rect(80, 80, 200, 150), 0)
+                did = app.create_display(Rect(80, 80, 220, 160), 0)
+                w1 = app.windows[did]
+                for btn in (w1.btn_attach, w1.btn_settings, w1.btn_lock, w1.btn_close):
+                    self.assertEqual(btn.text(), "")
+                    self.assertFalse(btn.icon().isNull())
+                self.assertEqual(w1.btn_lock.property("locked"), "false")
+                app.toggle_lock_display(did)
+                self.assertEqual(w1.btn_lock.property("locked"), "true")
+                self.assertFalse(w1.btn_lock.icon().isNull())
+                self.assertFalse(w1.empty_box.isVisible())
+                self.assertTrue(w1.mini_attach.isVisible())
+                self.assertGreaterEqual(w1.mini_attach.x(), 12)
+                self.assertLessEqual(w1.mini_attach.x() + w1.mini_attach.width(), w1.width() - 12)
+
+                app.update_display(did, {"width": 320, "height": 220})
+                self.assertTrue(w1.empty_box.isVisible())
+                self.assertGreaterEqual(w1.empty_box.x(), 14)
+                self.assertLessEqual(w1.empty_box.x() + w1.empty_box.width(), w1.width() - 14)
+
                 app.update_display(did, {"source_type": "file", "source_path": img_path}, reload_media_needed=True)
                 self.assertIn(did, app.windows)
 

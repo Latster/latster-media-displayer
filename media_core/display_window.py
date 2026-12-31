@@ -1,5 +1,7 @@
-from PySide6.QtCore import QEvent, QPoint, QRectF, QTimer, Qt
-from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPainterPath, QPen
+import math
+
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, QSize, QTimer, Qt
+from PySide6.QtGui import QColor, QCursor, QIcon, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QPolygonF
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
@@ -10,6 +12,7 @@ from PySide6.QtWidgets import (
 )
 
 from platform_api.desktop import apply_below_layer, apply_desktop_widget_hints, window_native_id
+from platform_api.paths import IS_WINDOWS
 
 from .bounds import (
     Rect,
@@ -77,10 +80,10 @@ QPushButton.corner-btn {
     font-weight: 700;
 }
 QPushButton.corner-btn:hover {
-    background: rgba(224, 49, 49, 220);
+    background: rgba(255, 255, 255, 55);
 }
-QPushButton.corner-btn[locked="true"] {
-    color: #ff6b6b;
+QPushButton#corner-close:hover {
+    background: rgba(224, 49, 49, 220);
 }
 QMenu {
     background: #141822;
@@ -103,6 +106,66 @@ QMenu::separator {
     margin: 4px 8px;
 }
 """
+
+
+def _vector_icon(kind, size, color_hex):
+    scale = 2
+    pm = QPixmap(size * scale, size * scale)
+    pm.setDevicePixelRatio(scale)
+    pm.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    col = QColor(color_hex)
+    s = float(size)
+
+    if kind == "close":
+        pen = QPen(col, max(1.5, s * 0.11), Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
+        p.setPen(pen)
+        p.drawLine(QPointF(s * 0.28, s * 0.28), QPointF(s * 0.72, s * 0.72))
+        p.drawLine(QPointF(s * 0.72, s * 0.28), QPointF(s * 0.28, s * 0.72))
+    elif kind == "gear":
+        pen = QPen(col, max(1.4, s * 0.10), Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
+        p.setPen(pen)
+        cx, cy = s * 0.50, s * 0.50
+        p.drawEllipse(QPointF(cx, cy), s * 0.18, s * 0.18)
+        for i in range(8):
+            ang = i * math.pi / 4.0
+            p.drawLine(
+                QPointF(cx + math.cos(ang) * s * 0.24, cy + math.sin(ang) * s * 0.24),
+                QPointF(cx + math.cos(ang) * s * 0.34, cy + math.sin(ang) * s * 0.34),
+            )
+    elif kind in ("lock", "unlock"):
+        pen = QPen(col, max(1.4, s * 0.10), Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
+        p.setPen(pen)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        if kind == "lock":
+            p.drawArc(QRectF(s * 0.33, s * 0.20, s * 0.34, s * 0.30), 0, 180 * 16)
+            p.drawLine(QPointF(s * 0.33, s * 0.35), QPointF(s * 0.33, s * 0.46))
+            p.drawLine(QPointF(s * 0.67, s * 0.35), QPointF(s * 0.67, s * 0.46))
+        else:
+            p.drawArc(QRectF(s * 0.42, s * 0.18, s * 0.34, s * 0.28), 0, 180 * 16)
+            p.drawLine(QPointF(s * 0.42, s * 0.32), QPointF(s * 0.42, s * 0.46))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(col)
+        p.drawRoundedRect(QRectF(s * 0.26, s * 0.46, s * 0.48, s * 0.34), 2.0, 2.0)
+    elif kind == "image":
+        pen = QPen(col, max(1.3, s * 0.095), Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+        p.setPen(pen)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawRoundedRect(QRectF(s * 0.16, s * 0.20, s * 0.68, s * 0.60), 1.8, 1.8)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(col)
+        p.drawEllipse(QPointF(s * 0.35, s * 0.38), s * 0.065, s * 0.065)
+        p.drawPolygon(QPolygonF([
+            QPointF(s * 0.22, s * 0.72),
+            QPointF(s * 0.44, s * 0.50),
+            QPointF(s * 0.58, s * 0.62),
+            QPointF(s * 0.68, s * 0.48),
+            QPointF(s * 0.78, s * 0.72),
+        ]))
+
+    p.end()
+    return QIcon(pm)
 
 
 class ResizeGrip(QWidget):
@@ -175,16 +238,19 @@ class DisplayWindow(QWidget):
     def _build_overlay_ui(self):
         self.empty_box = QWidget(self)
         self.empty_box.setObjectName("empty-card")
+        self.empty_box.setMouseTracking(True)
         ev = QVBoxLayout(self.empty_box)
         ev.setContentsMargins(14, 12, 14, 12)
         ev.setSpacing(6)
 
         self.empty_title = QLabel(self.cfg["name"], self.empty_box)
         self.empty_title.setObjectName("empty-title")
+        self.empty_title.setMouseTracking(True)
         self.empty_title.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
         self.empty_sub = QLabel(f"{self.cfg['width']} × {self.cfg['height']} px", self.empty_box)
         self.empty_sub.setObjectName("empty-sub")
+        self.empty_sub.setMouseTracking(True)
         self.empty_sub.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
         btn_row = QHBoxLayout()
@@ -214,10 +280,11 @@ class DisplayWindow(QWidget):
         tb_layout.setContentsMargins(0, 0, 0, 0)
         tb_layout.setSpacing(4)
 
-        self.btn_attach = self._corner_button("+", "Attach Image / GIF", lambda: self.app.pick_file_for_display(self.disp_id))
-        self.btn_settings = self._corner_button("*", "Display Settings", lambda: self.app.open_settings(self.disp_id))
-        self.btn_lock = self._corner_button("U", "Lock / Unlock", lambda: self.app.toggle_lock_display(self.disp_id))
-        self.btn_close = self._corner_button("×", "Remove Display", lambda: self.app.remove_display(self.disp_id))
+        self.btn_attach = self._corner_button("image", "Attach Image / GIF", lambda: self.app.pick_file_for_display(self.disp_id))
+        self.btn_settings = self._corner_button("gear", "Display Settings", lambda: self.app.open_settings(self.disp_id))
+        self.btn_lock = self._corner_button("unlock", "Lock / Unlock", lambda: self.app.toggle_lock_display(self.disp_id))
+        self.btn_close = self._corner_button("close", "Remove Display", lambda: self.app.remove_display(self.disp_id))
+        self.btn_close.setObjectName("corner-close")
 
         tb_layout.addWidget(self.btn_attach)
         tb_layout.addWidget(self.btn_settings)
@@ -229,9 +296,11 @@ class DisplayWindow(QWidget):
         self.grip = ResizeGrip(self)
         self.grip.hide()
 
-    def _corner_button(self, text, tooltip, callback):
-        btn = QPushButton(text, self.toolbar)
+    def _corner_button(self, icon_kind, tooltip, callback):
+        btn = QPushButton(self.toolbar)
         btn.setProperty("class", "corner-btn")
+        btn.setIcon(_vector_icon(icon_kind, 13, "#eef2f7"))
+        btn.setIconSize(QSize(13, 13))
         btn.setToolTip(tooltip)
         btn.clicked.connect(callback)
         return btn
@@ -262,7 +331,10 @@ class DisplayWindow(QWidget):
         w = int(self.cfg["width"])
         h = int(self.cfg["height"])
         is_empty = self.media is None
-        large = w >= 170 and h >= 110
+        self.empty_box.adjustSize()
+        min_large_w = max(268, self.empty_box.width() + 28)
+        min_large_h = max(128, self.empty_box.height() + 28)
+        large = w >= min_large_w and h >= min_large_h
         self.empty_box.setVisible(is_empty and large)
         self.mini_attach.setVisible(is_empty and not large)
 
@@ -278,7 +350,7 @@ class DisplayWindow(QWidget):
 
     def _update_lock_ui(self):
         locked = bool(self.cfg.get("locked"))
-        self.btn_lock.setText("L" if locked else "U")
+        self.btn_lock.setIcon(_vector_icon("lock" if locked else "unlock", 13, "#e03131" if locked else "#eef2f7"))
         self.btn_lock.setProperty("locked", "true" if locked else "false")
         self.btn_lock.style().unpolish(self.btn_lock)
         self.btn_lock.style().polish(self.btn_lock)
@@ -286,8 +358,10 @@ class DisplayWindow(QWidget):
 
     def sync_visibility(self):
         if self.cfg.get("visible", True):
+            was_visible = self.isVisible()
             self.show()
-            apply_below_layer(self)
+            if was_visible:
+                apply_below_layer(self)
             self.setGeometry(int(self.cfg["x"]), int(self.cfg["y"]), int(self.cfg["width"]), int(self.cfg["height"]))
             self._update_lock_ui()
             self._sync_empty_prompt()
@@ -352,6 +426,8 @@ class DisplayWindow(QWidget):
 
         self._sync_empty_prompt()
         self._sync_anim_timer()
+        if hasattr(self.app, "_sync_obscure_timer"):
+            self.app._sync_obscure_timer()
         self.update()
 
     def _reset_slideshow_timer(self):
@@ -386,6 +462,8 @@ class DisplayWindow(QWidget):
         )
         self._sync_empty_prompt()
         self._sync_anim_timer()
+        if hasattr(self.app, "_sync_obscure_timer"):
+            self.app._sync_obscure_timer()
         self.update()
 
     def _sync_anim_timer(self):
@@ -400,21 +478,32 @@ class DisplayWindow(QWidget):
         if delay is not None:
             self._anim_timer.start(delay)
 
+    def set_obscured(self, obscured):
+        obscured = bool(obscured)
+        if self.obscured == obscured:
+            return
+        self.obscured = obscured
+        self._sync_anim_timer()
+
     def _on_anim_tick(self):
         if self.media is None or not self.media.is_animated:
             return
         if not self.cfg.get("visible", True) or (self.obscured and self.app.cfg.get("pause_when_obscured", True)):
             return
-        if self.media.advance():
-            self.update()
+        if not self.media.advance():
+            self._anim_timer.stop()
+            return
+        self.update()
         delay = self.media.next_delay_ms()
         if delay is not None:
             self._anim_timer.start(delay)
 
     def changeEvent(self, event):
         if event.type() == QEvent.Type.WindowStateChange:
-            self.obscured = bool(self.windowState() & Qt.WindowState.WindowMinimized)
-            self._sync_anim_timer()
+            self.set_obscured(bool(self.windowState() & Qt.WindowState.WindowMinimized))
+        if IS_WINDOWS and event.type() in (QEvent.Type.WindowStateChange, QEvent.Type.ActivationChange):
+            if self.isVisible() and self.cfg.get("visible", True):
+                apply_below_layer(self)
         super().changeEvent(event)
 
     def hideEvent(self, event):
@@ -593,6 +682,12 @@ class DisplayWindow(QWidget):
         menu.addSeparator()
         menu.addAction("Quit All", lambda: self.app.quit())
         menu.exec(event.globalPos())
+        if self.drag_mode is None and not self.rect().contains(self.mapFromGlobal(QCursor.pos())):
+            self.hovering = False
+            self.toolbar.hide()
+            self.grip.hide()
+            self.unsetCursor()
+            self.update()
 
     def closeEvent(self, event):
         self._anim_timer.stop()

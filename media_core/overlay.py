@@ -30,8 +30,10 @@ class SelectionOverlay(QWidget):
         self.current_monitor = 0
         self.current_bound = None
         self._closed = False
+        self._kbd_grabbed = False
 
         self.setWindowTitle("Latster Select Display Area")
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setCursor(Qt.CursorShape.CrossCursor)
@@ -44,8 +46,27 @@ class SelectionOverlay(QWidget):
         self.raise_()
         self.activateWindow()
         self.setFocus()
+        if not self._kbd_grabbed:
+            try:
+                self.grabKeyboard()
+                self._kbd_grabbed = True
+            except Exception:
+                pass
+
+    def _release_grabs(self):
+        if self._kbd_grabbed:
+            self._kbd_grabbed = False
+            try:
+                self.releaseKeyboard()
+            except Exception:
+                pass
+        try:
+            self.releaseMouse()
+        except Exception:
+            pass
 
     def closeEvent(self, event):
+        self._release_grabs()
         if not self._closed:
             self._closed = True
             if self.on_cancel:
@@ -56,7 +77,7 @@ class SelectionOverlay(QWidget):
         if self._closed:
             return
         self._closed = True
-        self.releaseMouse()
+        self._release_grabs()
         self.close()
         if self.on_cancel:
             self.on_cancel()
@@ -65,7 +86,7 @@ class SelectionOverlay(QWidget):
         if self._closed:
             return
         self._closed = True
-        self.releaseMouse()
+        self._release_grabs()
         self.close()
         if self.on_confirm:
             self.on_confirm(rect, mon_idx)
